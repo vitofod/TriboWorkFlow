@@ -40,7 +40,10 @@ The work goes in this order:
    aligned slabs and the final parameters are written;
 5. high-symmetry points: the matching is done again from the parameters of
    step 1, without vacuum, and ``get_hspts`` computes the points of the
-   aligned slabs; they are written;
+   aligned slabs; each lateral shift gets every position of the cell
+   equivalent to it (``interface_shifts``): a position equivalent to two
+   shifts is an error, positions equivalent to none are listed in a warning;
+   they are written;
 6. ``MatchStep.analyse`` writes ``match/interface.extxyz`` and
    ``match/interface.json`` in the folder of the system, records the
    provenance of the five entries and saves the document. Nothing is saved
@@ -73,7 +76,8 @@ DEV-33 (the recursion of ``FT_GenerateInterface`` works: its debug prints
 raised ``UnboundLocalError`` at the first failed attempt, A73), DEV-34
 (``best_match`` only ``'area'``, checked in the settings), DEV-35 (no
 ``comp_params`` in the document), DEV-36 (entries emptied before being
-written again). Not ported: ``override`` and ``override_inter_db`` (the
+written again), DEV-63 (every position of the cell goes to its lateral
+shift, ``interface_shifts``). Not ported: ``override`` and ``override_inter_db`` (the
 provenance decides when the step runs again, the document is created only
 when missing as by default in TribChem, A45); the ``is_done`` check on
 ``structure.init.interface`` alone (``MatchStep.done`` checks the five
@@ -88,7 +92,9 @@ import logging
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import numpy as np
 from monty.json import jsanitize
+from pymatgen.analysis.structure_matcher import StructureMatcher
 
 import triboworkflow.vendored.highput as highput
 from triboworkflow.core.store import Provenance, SystemWriter, is_done, read_system
@@ -101,10 +107,13 @@ from triboworkflow.execution.orchestrator import Step
 from triboworkflow.vendored.highput.utils.errors import InterfaceMatchError
 from triboworkflow.vendored.highput.utils.manipulate_struct import (ManipulateStruct,
                                                                      generate_interface_ids,
+                                                                     recenter_aligned_slabs,
                                                                      slab_to_structure)
 from triboworkflow.vendored.highput.utils.tasktools import get_miller_str, read_default_params
-from triboworkflow.vendored.physics.tribology.highsym import (fix_hs_dicts, get_interface_hs,
-                                                               get_slab_hs, pbc_hs_points)
+from triboworkflow.vendored.physics.tribology.highsym import (assign_replicate_points,
+                                                               get_interface_hs, get_slab_hs,
+                                                               pbc_hs_points,
+                                                               remove_equivalent_shifts)
 from triboworkflow.vendored.physics.tribology.interface_matcher import (InterfaceMatcher,
                                                                          flip_slab)
 
@@ -120,6 +129,17 @@ DEFAULTS = Path(highput.__file__).parent / 'firetasks' / 'defaults.json'
 COLLECTION = 'PBE.interface_elements'
 # Keys of the filter that selects the document of the interface.
 FILTER_KEYS = ('mid', 'formula', 'name', 'miller', 'adsorbate')
+# Two shifted interfaces are compared with the slabs this far apart, in angstrom, and with
+# these tolerances: equivalent ones are the same lateral shift.
+# To remove: the values of the original ``fix_hs_dicts``.
+SHIFT_GAP = 4.5
+SHIFT_TOLERANCES = {'ltol': 0.01, 'stol': 0.01, 'angle_tol': 0.01, 'primitive_cell': False,
+                    'scale': False}
+# Rule that gives each lateral shift its positions in the cell, kept in the provenance of the
+# step: entries written under another rule are not current, and the step runs again.
+HIGHSYM_POSITIONS = 'all_label_pairs'
+# Decimals of the fractional coordinates that tell two positions of the cell apart.
+POSITION_DECIMALS = 3
 # Files of the step in the folder of the system.
 OUTPUT_DIR = 'match'
 INTERFACE_FILE = 'interface.extxyz'
@@ -200,12 +220,15 @@ class MatchResult:
         The match from which the high-symmetry points were computed.
     hs : dict
         The high-symmetry points, written in ``highsym``.
+    unassigned : list
+        Positions of the cell equivalent to no lateral shift (``interface_shifts``).
     """
 
     match: InterfaceMatch
     inter_params: dict
     hs_match: InterfaceMatch
     hs: dict
+    unassigned: list
 
 
 # --- inputs ---------------------------------------------------------------------------
@@ -304,7 +327,7 @@ def _provenance(params, inter_params, set_bm, start, files):
     return Provenance.build(STEP, parameters={
         'mid': params['mid'], 'miller': params['miller'], 'formula': params['formula'],
         'name': params['name'], 'inter_params': inter_params, 'set_bm': set_bm,
-        'vacuum': start['vacuum']},
+        'vacuum': start['vacuum'], 'highsym_positions': HIGHSYM_POSITIONS},
         files={f'slab_{i + 1}': path for i, path in enumerate(files)})
 
 
@@ -312,8 +335,9 @@ def match_provenance(settings):
     """Provenance that the entries of the step have when computed now.
 
     The same for the five entries: the ids and the miller indices of the two
-    slabs, the complete matching parameters, ``set_bm``, the vacuum and the
-    content of the two slab files.
+    slabs, the complete matching parameters, ``set_bm``, the vacuum, the rule
+    that gives the lateral shifts their positions (``HIGHSYM_POSITIONS``) and
+    the content of the two slab files.
 
     Parameters
     ----------
@@ -444,15 +468,18 @@ def get_hspts(bot_slab, top_slab):
 
     Returns
     -------
-    dict
+    hs : dict
         ``bot_unique``, ``bot_all``, ``top_unique``, ``top_all``: the points
         of each surface; ``inter_unique``, ``inter_all``: the shifts of the
         top slab, as JSON data.
+    unassigned : list
+        Positions of the cell without a shift (``interface_shifts``).
 
     Notes
     -----
     To remove: ``FT_GetHighSymmetryPts.get_hspts`` (``slabs.py:600-679``)
-    without the prints.
+    without the prints and with the positions of ``interface_shifts``
+    (DEV-63).
     """
     # The top slab is mirrored to find the points of its surface at the interface.
     flipped_top = flip_slab(top_slab)
@@ -462,20 +489,123 @@ def get_hspts(bot_slab, top_slab):
     cell = bot_slab.lattice.matrix
     hsp_unique = get_interface_hs(bottom_hsp_unique, top_hsp_unique, cell)
     hsp_all = get_interface_hs(bottom_hsp_all, top_hsp_all, cell)
-    c_hsp_u, c_hsp_a = fix_hs_dicts(hsp_unique, hsp_all, top_slab, bot_slab)
+    c_hsp_u, c_hsp_a, unassigned = interface_shifts(hsp_unique, hsp_all, top_slab, bot_slab)
 
     b_hsp_u = pbc_hs_points(bottom_hsp_unique, cell)
     b_hsp_a = pbc_hs_points(bottom_hsp_all, cell)
     t_hsp_u = pbc_hs_points(top_hsp_unique, cell)
     t_hsp_a = pbc_hs_points(top_hsp_all, cell)
 
-    return {
+    hs = {
         'bot_unique': b_hsp_u,
         'bot_all': b_hsp_a,
         'top_unique': t_hsp_u,
         'top_all': t_hsp_a,
         'inter_unique': jsanitize(c_hsp_u),
         'inter_all': jsanitize(c_hsp_a)}
+    return hs, unassigned
+
+
+def interface_shifts(hsp_unique, hsp_all, top_slab, bot_slab):
+    """Lateral shifts of the interface, each with every position of the cell equivalent to it.
+
+    The pairs of surface sites that give equivalent interfaces are one shift:
+    only one of them stays among the unique ones. Some positions of the cell
+    may be held by the dropped pairs only: they are added to those of the
+    pairs that stay. Every position is then compared with the shifts that
+    stay, and takes the label of the one it is equivalent to. The PES is
+    interpolated on all of them.
+
+    Parameters
+    ----------
+    hsp_unique, hsp_all : dict
+        Of each pair of sites, the first position and every position of the
+        shift, ``{label: [[x, y], ...]}`` (``get_interface_hs``).
+    top_slab, bot_slab : pymatgen.core.surface.Slab
+        The aligned slabs of a match.
+
+    Returns
+    -------
+    inter_unique : dict
+        The pairs of ``hsp_unique`` that stay.
+    inter_all : dict
+        For each of them, the positions of the cell equivalent to it.
+    unassigned : list
+        Positions ``[x, y]``, in angstrom, equivalent to no shift of
+        ``inter_unique``: the PES has no energy there.
+
+    Raises
+    ------
+    InterfaceMatchError
+        If a position is equivalent to two shifts of ``inter_unique``: its
+        energy would be ambiguous.
+
+    Notes
+    -----
+    To remove: the original ``fix_hs_dicts`` gives ``assign_replicate_points``
+    the list of positions without the dropped labels, so that the positions
+    found only under those labels are lost and the PES is interpolated on an
+    incomplete set (DEV-63). Its two functions are called here, with its
+    tolerances; the second one also receives one point of each lost position,
+    so that without losses its result is that of the original.
+    """
+    cell = bot_slab.lattice.matrix
+    points = [list(point) for shifts in hsp_all.values() for point in shifts]
+    # The first x, y of each position of the cell.
+    first = {}
+    for key, point in zip(cell_positions(points, cell), points):
+        first.setdefault(key, point)
+
+    top, bot = recenter_aligned_slabs(top_slab, bot_slab, d=SHIFT_GAP)
+    matcher = StructureMatcher(**SHIFT_TOLERANCES)
+    inter_unique, kept = remove_equivalent_shifts(
+        hs_u=dict(hsp_unique), hs_a=dict(hsp_all), top_slab=top, bot_slab=bot,
+        structure_matcher=matcher)
+    held = {key for shifts in kept.values() for key in cell_positions(shifts, cell)}
+    lost = [point for key, point in first.items() if key not in held]
+    if lost:
+        kept = {**kept, 'lost': lost}
+    inter_all = assign_replicate_points(
+        hs_u=inter_unique, hs_a=kept, top_slab=top, bot_slab=bot, structure_matcher=matcher)
+
+    labels_of = {key: [] for key in first}
+    for label, shifts in inter_all.items():
+        for key in set(cell_positions(shifts, cell)):
+            labels_of[key].append(label)
+    for key, labels in labels_of.items():
+        if len(labels) > 1:
+            raise InterfaceMatchError(
+                f'the position {_position(first[key])} of the cell is equivalent to the shifts '
+                f'{", ".join(labels)}: its energy in the PES would be ambiguous')
+    unassigned = [first[key] for key, labels in labels_of.items() if not labels]
+    return inter_unique, inter_all, unassigned
+
+
+def cell_positions(points, cell):
+    """The position in the cell of each point ``[x, y]``: equal keys are one position.
+
+    Parameters
+    ----------
+    points : sequence of [x, y]
+        In angstrom.
+    cell : array-like
+        Lattice matrix; its vectors a and b are in the plane x, y.
+
+    Returns
+    -------
+    list of tuple
+        The fractional coordinates of each point in [0, 1), rounded to
+        ``POSITION_DECIMALS``, so that periodic images and points that differ
+        by numerical noise have the same key.
+    """
+    fractional = np.asarray(points, dtype=float)[:, :2] @ np.linalg.inv(
+        np.asarray(cell, dtype=float)[:2, :2])
+    wrapped = np.round(fractional, POSITION_DECIMALS) % 1.0
+    return [tuple(row) for row in (np.round(wrapped, POSITION_DECIMALS) % 1.0).tolist()]
+
+
+def _position(xy):
+    return f'({xy[0]:.3f}, {xy[1]:.3f})'
 
 
 # --- document ---------------------------------------------------------------------------
@@ -605,9 +735,9 @@ def run_match(inputs, store):
 
     # The high-symmetry points, from the same matching without vacuum.
     hs_match = generate_interface(copy.deepcopy(slabs), copy.deepcopy(inputs.inter_params))
-    hs = get_hspts(hs_match.bot_slab, hs_match.top_slab)
+    hs, unassigned = get_hspts(hs_match.bot_slab, hs_match.top_slab)
     write_highsym(store, inputs.ids, hs, inputs.start)
-    return MatchResult(match, inter_params, hs_match, hs)
+    return MatchResult(match, inter_params, hs_match, hs, unassigned)
 
 
 # --- message ------------------------------------------------------------------------------
@@ -665,8 +795,11 @@ def describe(inputs, result):
     strain = result.match.matcher.get_strain()
     lines.append(f'strain of the top slab: {_strain(strain["top"])}; of the bottom slab: '
                  f'{_strain(strain["bot"])}')
+    cell = result.hs_match.bot_slab.lattice.matrix
+    positions = {key for shifts in result.hs['inter_all'].values()
+                 for key in cell_positions(shifts, cell)}
     lines.append(f'high-symmetry points: {len(result.hs["inter_unique"])} lateral shifts '
-                 f'(inter_unique), {len(result.hs["inter_all"])} in all (inter_all)')
+                 f'(inter_unique), at {len(positions)} positions of the cell (inter_all)')
     return lines
 
 
@@ -753,5 +886,10 @@ class MatchStep(Step):
             writer.save()
         for line in describe(inputs, result):
             logger.info('%s: %s', system, line)
+        if result.unassigned:
+            logger.warning('%s: %d positions of the cell are equivalent to no lateral shift, so '
+                           'the PES has no energy there (x, y in angstrom): %s', system,
+                           len(result.unassigned),
+                           ', '.join(_position(xy) for xy in result.unassigned))
         logger.info('%s: interface written in %s and %s', system,
                     Path(OUTPUT_DIR) / INTERFACE_FILE, Path(OUTPUT_DIR) / INTERFACE_JSON)

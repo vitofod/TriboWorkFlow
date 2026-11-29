@@ -291,7 +291,8 @@ triboworkflow start                   # goes on with what depends on them
 - The two steps are independent: each is analysed with its own command,
   writes its own entries and its own figure of the PES, sized for one column
   of an article, without title and with the colour bar as tall as the map
-  (ΔE, the energy above the minimum, in J/m^2):
+  (the energy above the minimum, in J/m^2), plus `pes_<name>_points.png`,
+  the same map with a dot on every position given to the interpolation:
   `systems/<system>/plotpes/pes_<name>.png` (600 dpi) and `pes_<name>.pdf`
   (vector, for LaTeX), the same in `plotpes_scf/`.
 - While the orchestrator runs, `analyse plotpes` is refused (`the run is in
@@ -300,7 +301,7 @@ triboworkflow start                   # goes on with what depends on them
 - While `analyse plotpes` runs, it holds the run: `start`, `submit` and the
   other commands that change the run are refused until it ends.
 - A step already analysed and current is recognised from its entries and
-  the two files of its figure, without interpolating again: `analyse plotpes` and `start`
+  the three files of its figure, without interpolating again: `analyse plotpes` and `start`
   report it completed. Analysing `pes` again makes it no longer current.
 - Each file that an analysis writes next to its entries (figures, tables,
   the cube file of `charge`) carries the stamp of the analysis: the text

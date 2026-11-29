@@ -5,8 +5,8 @@
 
 The step reads the PES interpolated by ``plotpes`` and the cell of the interface,
 and writes the shear strength along three strings. The tests use the example
-run with two Cu(111) slabs, matched once, whose PES has 8 points in the cell
-(800 centres of the interpolation), with the PES relaxed along z analysed on
+run with two Cu(111) slabs, matched once, whose PES has 12 points in the cell
+(1200 centres of the interpolation), with the PES relaxed along z analysed on
 synthetic energies and interpolated. The string method runs with parameters
 that keep it short (``FAST``): the algorithm and the units are the same; the
 default parameters, as the original ran them, are in the golden cases
@@ -642,10 +642,10 @@ def test_the_message_of_the_analysis(plotted_copy, caplog):
     (line,) = [line for line in lines if line.startswith(f'{CUCU}: shear strength')]
     assert line.startswith(first) and 'along x ' in line and 'along y ' in line
     # The part of the interpolation and of each string, while they run and in the message.
-    assert lines[0].startswith('interpolation of the PES: ') and '800 centres' in lines[0]
+    assert lines[0].startswith('interpolation of the PES: ') and '1200 centres' in lines[0]
     assert [line.split(':')[0] for line in lines[1:4]] == ['string bs_line', 'string x',
                                                            'string y']
-    assert any(line.startswith(f'{CUCU}: PES of 8 points, 800 centres') for line in lines)
+    assert any(line.startswith(f'{CUCU}: PES of 12 points, 1200 centres') for line in lines)
     # With the parameters of the example run, which are not the recommended ones, they are told.
     other = [line for line in lines if 'other than the recommended' in line]
     assert len(other) == 1

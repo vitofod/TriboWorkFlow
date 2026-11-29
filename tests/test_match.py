@@ -306,6 +306,87 @@ def test_the_two_matchings_give_the_same_slabs(tmp_path):
     assert result.inter_params == inputs.inter_params  # matched at the first attempt
 
 
+# --- positions of the lateral shifts -------------------------------------------------
+
+@pytest.fixture(scope='module')
+def fcc111():
+    """Aligned slabs of the golden pair cu111/cu111 and their high-symmetry points."""
+    slabs = [golden_cases.load_slab('cu111'), golden_cases.load_slab('cu111')]
+    match = step.generate_interface(slabs, dict(golden_cases.MATCH_CLI,
+                                                strain_weight_1=1, strain_weight_2=1,
+                                                best_match='area'))
+    hs, unassigned = step.get_hspts(match.bot_slab, match.top_slab)
+    return match, hs, unassigned
+
+
+def distinct(shifts, cell):
+    return set(step.cell_positions(shifts, cell))
+
+
+def test_the_shifts_of_an_fcc111_interface_hold_every_position(fcc111):
+    # The unit cell of fcc(111) on fcc(111) has 12 high-symmetry positions: the four
+    # inequivalent shifts hold 1, 3, 2 and 6 of them (the original code loses 4).
+    match, hs, unassigned = fcc111
+    cell = match.bot_slab.lattice.matrix
+    held = {label: distinct(shifts, cell) for label, shifts in hs['inter_all'].items()}
+    assert sorted(len(positions) for positions in held.values()) == [1, 2, 3, 6]
+    assert len(set().union(*held.values())) == 12
+    assert list(hs['inter_all']) == list(hs['inter_unique'])
+    assert unassigned == []
+
+
+def test_the_positions_of_an_fcc111_interface_have_its_threefold_symmetry(fcc111):
+    # A position and its images under the rotation by 120 degrees about the origin
+    # of the shifts are equivalent: they have to be held by the same shift. The
+    # rotation about the first position of the shift ontop-ontop keeps the lattice.
+    match, hs, _ = fcc111
+    cell = match.bot_slab.lattice.matrix
+    angle = 2 * np.pi / 3
+    rotation = np.array([[np.cos(angle), -np.sin(angle)], [np.sin(angle), np.cos(angle)]])
+    centre = np.array(hs['inter_unique']['ontop_1-ontop_1'][0])
+    for label, shifts in hs['inter_all'].items():
+        rotated = (np.array(shifts) - centre) @ rotation.T + centre
+        assert distinct(rotated, cell) == distinct(shifts, cell), label
+
+
+def test_cell_positions_ignore_periodic_images_and_noise():
+    cell = [[2.5, 0.0, 0.0], [1.25, 2.1650635, 0.0], [0.0, 0.0, 30.0]]
+    points = [[0.0, 0.0], [-2.5e-15, 8.3e-16], [2.5, 0.0], [1.25, 2.1650635], [1.25, 0.72]]
+    keys = step.cell_positions(points, cell)
+    assert len(set(keys[:4])) == 1 and keys[4] != keys[0]
+    assert all(0.0 <= x < 1.0 for key in keys for x in key)
+
+
+def fake_assignment(result):
+    """``assign_replicate_points`` that gives ``result(hs_u, hs_a)``."""
+    return lambda hs_u, hs_a, **kwargs: result(hs_u, hs_a)
+
+
+def test_a_position_of_two_shifts_is_an_error(monkeypatch, fcc111):
+    match = fcc111[0]
+    monkeypatch.setattr(step, 'assign_replicate_points', fake_assignment(
+        lambda hs_u, hs_a: {label: [list(next(iter(hs_a.values()))[0])] for label in hs_u}))
+    with pytest.raises(InterfaceMatchError, match='is equivalent to the shifts'):
+        step.get_hspts(match.bot_slab, match.top_slab)
+
+
+def test_positions_without_a_shift_are_listed(monkeypatch, fcc111):
+    match, hs, _ = fcc111
+    monkeypatch.setattr(step, 'assign_replicate_points', fake_assignment(
+        lambda hs_u, hs_a: {label: list(points) for label, points in hs['inter_unique'].items()}))
+    _, unassigned = step.get_hspts(match.bot_slab, match.top_slab)
+    cell = match.bot_slab.lattice.matrix
+    held = distinct([points[0] for points in hs['inter_unique'].values()], cell)
+    assert len(unassigned) == 12 - len(held)
+    assert not distinct(unassigned, cell) & held
+
+
+def test_done_no_more_when_the_rule_of_the_positions_changes(run_copy, monkeypatch):
+    # A run matched under another rule may hold an incomplete set of positions.
+    monkeypatch.setattr(step, 'HIGHSYM_POSITIONS', 'another_rule')
+    assert not get_step('match').done(run_copy, SYSTEM)
+
+
 # --- formula and name ----------------------------------------------------------------
 
 def test_formula_and_name_of_the_settings(tmp_path):

@@ -74,8 +74,8 @@ def test_the_interpolations_ran_in_jobs_of_their_own(chain, name):
     assert (outcome['result'], outcome['error']) == ('analysed', None)
     assert chain.orch.entry(CUCU, name)['job'] is not None
     pes_name = {'plotpes': 'pes', 'plotpes_scf': 'pes_scf'}[name]
-    # The 4 unique points of the Cu/Cu interface are 8 in the cell.
-    assert len(chain.document[pes_name]['energy']['pes_ev']) == 8
+    # The 4 unique points of the Cu/Cu interface are 12 in the cell.
+    assert len(chain.document[pes_name]['energy']['pes_ev']) == 12
     assert list(layout.system_dir(chain.run_dir, CUCU).glob(f'{name}/*.png'))
 
 

@@ -5,7 +5,7 @@
 
 The interpolation of the example interface Cu(111)/Al(111) has 108 864 points
 and does not fit in memory here: the tests use the example run with two
-Cu(111) slabs, whose PES has 8 points in the cell (1 152 replicated), matched
+Cu(111) slabs, whose PES has 12 points in the cell (1 728 replicated), matched
 once and with the two PES analysed on synthetic energies.
 
 Notes
@@ -23,6 +23,7 @@ import shutil
 import socket
 import subprocess
 import sys
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -112,8 +113,10 @@ def system_bytes(run_dir):
 
 
 def figures(run_dir):
-    """The PNG files of the figures of the steps; each has its PDF (``figure_files``)."""
-    return sorted(str(path.relative_to(sdir(run_dir))) for path in sdir(run_dir).rglob('*.png'))
+    """The PNG files of the figures of the steps; each has its PDF and the PNG with the
+    positions of the interpolation, ``*_points.png`` (``figure_files``)."""
+    return sorted(str(path.relative_to(sdir(run_dir))) for path in sdir(run_dir).rglob('*.png')
+                  if not path.stem.endswith('_points'))
 
 
 def figure_files(run_dir, name):
@@ -295,15 +298,17 @@ def test_message_of_the_analysis(pes_copy, caplog):
     assert lines[0].startswith('plotpes_scf: interpolation in eV: ')
     assert lines[1].startswith('plotpes_scf: interpolation in J/m^2 and figure: ')
     assert lines[2] == (f'{CUCU}: plotpes_scf: PES pes_scf (slab_from_scratch) interpolated: '
-                        '4 high-symmetry points, 8 in the cell, 8 after removing the duplicates')
+                        '4 high-symmetry points, 12 in the cell, 12 after removing the '
+                        'duplicates')
     assert lines[3].startswith(f'{CUCU}: interpolation in eV ')
     assert lines[4] == (f'{CUCU}: figure written in plotpes_scf/: pes_Cu111-Cu111.png and '
-                        'pes_Cu111-Cu111.pdf')
+                        'pes_Cu111-Cu111.pdf; with the positions of the interpolation: '
+                        'pes_Cu111-Cu111_points.png')
 
 
 # --- figure for an article ----------------------------------------------------------------
 
-FIGURE = ['pes_Cu111-Cu111.pdf', 'pes_Cu111-Cu111.png']
+FIGURE = ['pes_Cu111-Cu111.pdf', 'pes_Cu111-Cu111.png', 'pes_Cu111-Cu111_points.png']
 
 
 def png_dpi(path):
@@ -316,11 +321,14 @@ def png_dpi(path):
 @pytest.mark.parametrize('name', ['plotpes', 'plotpes_scf'])
 def test_figure_for_an_article(interpolated, name):
     assert figure_files(interpolated, name) == FIGURE
-    pdf, png = (sdir(interpolated) / name / file for file in FIGURE)
+    pdf, png, points = (sdir(interpolated) / name / file for file in FIGURE)
     assert pdf.read_bytes()[:5] == b'%PDF-'
     # One column, 8.5 cm (2008 dots at 600 dpi), cropped to what is drawn.
     width, _ = png_size(png)
     assert png_dpi(png) == 600 and 1600 < width < 2100
+    # The figure with the positions is the same page, with the dots: another image.
+    assert png_dpi(points) == 600 and png_size(points) == png_size(png)
+    assert points.read_bytes() != png.read_bytes()
 
 
 def solver_jm2(run_dir):
@@ -332,15 +340,62 @@ def solver_jm2(run_dir):
     return solver
 
 
-def test_the_map_is_the_interpolation_on_the_grid_of_the_original_figure(interpolated_copy):
-    # The grid of PES.plot as get_pes called it: two cells along x and y, 300 x 300 points.
+def test_the_map_is_the_interpolation_in_a_square_window_around_its_minimum(interpolated_copy):
+    # A square centred on the origin, where the interpolation has its minimum, 1.1 times as
+    # wide as the larger extent of the cell; 300 x 300 points.
     solver = solver_jm2(interpolated_copy)
-    a, b = (np.sum(np.abs(solver.cell_2d[:, i])) for i in (0, 1))
-    x, y = np.mgrid[0:2 * a:300j, 0:2 * b:300j]
+    half = 1.1 * max(np.sum(np.abs(solver.cell_2d[:, i])) for i in (0, 1)) / 2
+    assert figures_module.window_bounds(solver.cell_2d) == (-half, half, -half, half)
+    x, y = np.mgrid[-half:half:300j, -half:half:300j]
     z = solver.rbf(x.reshape(1, -1), y.reshape(1, -1)).reshape(300, 300)
     mx, my, mz = figures_module.pes_map(solver)
     assert np.array_equal(mx, x) and np.array_equal(my, y)
     assert np.array_equal(mz, z - z.min()) and mz.min() == 0
+    # The minimum of the PES is at the centre of the window.
+    assert solver.rbf(np.zeros((1, 1)), np.zeros((1, 1))).item() <= z.min() + 1e-3
+
+
+def test_only_the_figure_of_the_positions_has_the_dots(interpolated_copy, monkeypatch):
+    # The dots are the positions given to the interpolation, and they are in their own PNG
+    # only: the PNG and the PDF of the map are saved without them.
+    import matplotlib.pyplot as plt
+    from matplotlib.figure import Figure
+
+    solver = solver_jm2(interpolated_copy)
+    bounds = figures_module.window_bounds(solver.cell_2d)
+    dots = figures_module.interpolated_positions(solver, bounds)
+    centres = solver._rbf.y
+    inside = np.all(np.abs(centres) <= bounds[1], axis=1)
+    assert len(dots) == inside.sum() > 0 and np.array_equal(dots, centres[inside])
+    # The positions of the cell, the minimum among them, are dots of the figure.
+    assert np.min(np.linalg.norm(dots, axis=1)) < 1e-6
+    close, drawn, saved = plt.close, [], []
+    monkeypatch.setattr(plt, 'close', drawn.append)
+    savefig = Figure.savefig
+
+    def recording(fig, name, *args, **kwargs):
+        saved.append((Path(name).name, len(fig.axes[0].lines)))
+        savefig(fig, name, *args, **kwargs)
+
+    monkeypatch.setattr(Figure, 'savefig', recording)
+    png, pdf = interpolated_copy / 'a.png', interpolated_copy / 'a.pdf'
+    figures_module.pes_figure(solver, png, pdf, points_png=figures_module.points_path(png))
+    assert saved == [('a.png', 0), ('a.pdf', 0), ('a_points.png', 1)]
+    try:
+        (line,) = drawn[0].axes[0].lines
+        assert np.array_equal(np.column_stack(line.get_data()), dots)
+        assert line.get_markersize() <= figures_module.DOT_SIZE
+    finally:
+        close(drawn[0])
+    # Without that file, no dots at all; on the map of the paths, only the paths.
+    saved.clear()
+    figures_module.pes_figure(solver, png, pdf)
+    assert saved == [('a.png', 0), ('a.pdf', 0)]
+    saved.clear()
+    figures_module.pes_figure(solver, png, pdf, paths={'x': np.array([[0.0, 0.0], [1.0, 0.0]])})
+    assert saved == [('a.png', 1), ('a.pdf', 1)]
+    for figure in drawn[1:]:
+        close(figure)
 
 
 def test_the_figure_has_no_title_and_a_bar_as_tall_as_the_map(interpolated_copy, monkeypatch):
@@ -358,8 +413,11 @@ def test_the_figure_has_no_title_and_a_bar_as_tall_as_the_map(interpolated_copy,
         assert barred.y0 == pytest.approx(mapped.y0, rel=1e-3)
         assert barred.y1 == pytest.approx(mapped.y1, rel=1e-3) and barred.x0 > mapped.x1
         assert ax.xaxis.label.get_size() == ax.yaxis.label.get_size() == 9
-        assert bar.yaxis.label.get_size() == 9
+        assert bar.yaxis.label.get_size() == 8
+        assert (ax.get_xlabel(), ax.get_ylabel()) == ('x (Å)', 'y (Å)')
+        assert bar.get_ylabel() == r'energy above the minimum (J/m$^2$)'
         assert {label.get_size() for label in ax.get_xticklabels() + bar.get_yticklabels()} == {8}
+        assert {label.get_fontfamily()[0] for label in ax.get_xticklabels()} == {'sans-serif'}
         (filled,) = [c for c in ax.collections if hasattr(c, 'levels')]
         assert filled.cmap.name == 'RdYlBu_r'  # the colours of the original figure
     finally:
@@ -367,7 +425,7 @@ def test_the_figure_has_no_title_and_a_bar_as_tall_as_the_map(interpolated_copy,
 
 
 @pytest.mark.parametrize('file', FIGURE)
-def test_done_needs_the_two_files_of_the_figure(interpolated_copy, file):
+def test_done_needs_each_file_of_the_figure(interpolated_copy, file):
     (sdir(interpolated_copy) / 'plotpes' / file).unlink()
     assert not plotpes.RelaxedPlotPesStep().done(interpolated_copy, CUCU)
     assert plotpes.StaticPlotPesStep().done(interpolated_copy, CUCU)
@@ -472,8 +530,9 @@ def test_without_the_pes_the_step_stops(tmp_path, name):
 
 
 def test_failure_of_the_interpolation_writes_nothing(pes_copy, monkeypatch):
-    def fail(solver, png, pdf, stamp=None):
-        figures_module.pes_figure(solver, png, pdf, stamp=stamp)  # written, then the failure
+    def fail(solver, png, pdf, stamp=None, points_png=None):
+        # Written, then the failure.
+        figures_module.pes_figure(solver, png, pdf, stamp=stamp, points_png=points_png)
         raise MemoryError('no memory left')
 
     monkeypatch.setattr(plotpes, 'pes_figure', fail)

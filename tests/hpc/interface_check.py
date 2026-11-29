@@ -307,8 +307,10 @@ def export_problems(rep, paths, stamp):
 
 
 def _step_figures(rep, step):
-    """The PNG of the figures of the PES of an interpolation step."""
-    return sorted(rep.sdir.glob(f'{step}/pes_*.png'))
+    """The PNG of the figures of the PES of an interpolation step, without those that mark the
+    positions of the interpolation (``*_points.png``, with no PDF of their own)."""
+    return sorted(path for path in rep.sdir.glob(f'{step}/pes_*.png')
+                  if not path.stem.endswith('_points'))
 
 
 def check_calculations(rep):

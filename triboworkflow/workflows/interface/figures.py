@@ -4,17 +4,21 @@
 """Figures of the interface workflow, sized for one column of an article.
 
 Every figure is laid out for one column of a two-column article: no title, a
-width of 8.5 cm, serif text of 8 points (ticks, legends) and 9 points (labels
-of the axes). Each is saved as a PNG of 600 dpi and as a PDF, whose vector
-paths go into LaTeX as they are, both cropped to what is drawn.
+width of 8.5 cm, text of 8 points (ticks, legends) and 9 points (labels of
+the axes), serif in the figures of curves and sans-serif in the maps of the
+PES. Each is saved as a PNG of 600 dpi and as a PDF, whose vector paths go
+into LaTeX as they are, both cropped to what is drawn.
 
 - ``pes_figure``: the potential energy surface interpolated by the steps
   ``plotpes`` and ``plotpes_scf`` (energies in J/m^2) as a filled contour map
-  over two cells along each axis, on a grid of 300 x 300 points, with 40
-  levels of the colour map ``RdYlBu_r`` and the minimum of the map at zero:
-  the colour bar gives the energy above the minimum, Delta E in J/m^2, as tall
-  as the map. With ``paths``, the minimum energy paths of the step ``shear``
-  are drawn on it, the map then covering them.
+  of a square window centred on the minimum, whose side is 1.1 times the
+  larger extent of the cell along x and y, on a grid of 300 x 300 points, with
+  40 levels of the colour map ``RdYlBu_r`` and the minimum of the map at zero:
+  the colour bar gives the energy above the minimum in J/m^2, as tall as the
+  map. With ``points_png``, the same map is saved once more, in a PNG of its
+  own, with a black dot on every position given to the interpolation. With
+  ``paths``, the minimum energy paths of the step ``shear`` are drawn on the
+  map, which then covers them.
 - ``profile_figure``: Delta E and the shear stress along each minimum energy
   path (step ``shear``).
 - ``ppes_figure``: the perpendicular PES, the energy against the distance
@@ -24,13 +28,14 @@ paths go into LaTeX as they are, both cropped to what is drawn.
 
 Notes
 -----
-To remove: the grid, the levels, the colours and the labels of the axes of
-the map are those of TribChem's ``PES.plot`` (``physics/tribology/pes.py
-:287-356``), as ``get_pes`` called it (``potensurf.py:111-113``: two cells,
-300 x 300 points); ``PES.plot`` drew one path on it, in black (``mep``,
-lines 326-327). Its figure (7 x 7 inches, title, text of 12 and 15 points, colour
-bar taller than the map) is not drawn: the step calls ``get_pes`` without a
-file for it (DEV-60). The PPES and the charge displacement follow TribChem's
+To remove: the points of the grid, the levels and the colours of the map are
+those of TribChem's ``PES.plot`` (``physics/tribology/pes.py:287-356``), as
+``get_pes`` called it (``potensurf.py:111-113``, 300 x 300 points);
+``PES.plot`` drew one path on it, in black (``mep``, lines 326-327). Its
+figure (two cells from the origin along each axis, 7 x 7 inches, title, text
+of 12 and 15 points, colour bar taller than the map) is not drawn: the step
+calls ``get_pes`` without a file for it (DEV-60, D79 for the window and the
+labels, D78 for the figure with the dots). The PPES and the charge displacement follow TribChem's
 ``plot_ppes`` and ``plot_charge`` (``highput/utils/plotting.py:571-820``),
 which drew the database of many interfaces outside the workflow.
 """
@@ -40,25 +45,35 @@ import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.figure import Figure
 
-# Cells along x and y, points of the grid along each, levels and colour map of the map.
-# To remove: get_pes called PES.plot with extent=(2, 2) and mpts=(300j, 300j); level=40 and
-# RdYlBu_r are the defaults of PES.plot.
-EXTENT = (2, 2)
+# Side of the window of the map, in units of the larger extent of the cell along x and y:
+# at least one whole cell in both directions, with a small margin.
+WINDOW = 1.1
+# Points of the grid along x and y, levels and colour map of the map.
+# To remove: get_pes called PES.plot with mpts=(300j, 300j); level=40 and RdYlBu_r are the
+# defaults of PES.plot.
 POINTS = 300
 LEVELS = 40
 COLOUR_MAP = 'RdYlBu_r'
-AXIS_LABEL = r'distance ($\AA$)'
+MAP_X_LABEL, MAP_Y_LABEL = 'x (Å)', 'y (Å)'  # the letter itself: mathtext slants \AA
 # The map is the energy above its minimum, not the adhesion energy.
 # To remove: PES.plot labels the bar E_adh (J/m^2) (DEV-60).
+MAP_BAR_LABEL = r'energy above the minimum (J/m$^2$)'
+# Label of the energy above the minimum in the figures of curves.
 BAR_LABEL = r'$\Delta E$ (J/m$^2$)'
+# Dots on the positions given to the interpolation, in points: their size, and how it
+# decreases when the window holds many.
+DOT_SIZE, DOT_SCALE = 3.0, 28.0
 # One column of a two-column article, in inches, and the height of the figures of curves.
 COLUMN_WIDTH = 8.5 / 2.54
 CURVE_HEIGHT = 0.75 * COLUMN_WIDTH
 # Points: axis labels and label of the colour bar, tick labels and legends.
 LABEL_SIZE = 9
 TICK_SIZE = 8
-# Every text in serif, the mathematical text too.
+# Every text in serif in the figures of curves, in sans-serif in the maps, the
+# mathematical text too.
 STYLE = {'font.family': 'serif', 'mathtext.fontset': 'dejavuserif'}
+MAP_STYLE = {'font.family': 'sans-serif', 'font.sans-serif': ['DejaVu Sans'],
+             'mathtext.fontset': 'dejavusans'}
 # Inches around the map: left (label and ticks of y), bottom (label and ticks
 # of x), top; then the gap between map and colour bar, its width and the room
 # for its ticks and label on the right.
@@ -80,6 +95,16 @@ def figure_paths(png):
     return png, png.with_suffix('.pdf')
 
 
+def points_path(png):
+    """PNG of the map with the positions given to the interpolation: ``<name>_points.png``."""
+    return png.with_name(f'{png.stem}_points.png')
+
+
+def _save_png(fig, png, stamp):
+    fig.savefig(str(png), dpi=PNG_DPI, bbox_inches='tight', pad_inches=0.02,
+                metadata={'Comment': stamp})
+
+
 def save_figure(fig, png, pdf, stamp=None):
     """Save a figure as a PNG of ``PNG_DPI`` dots per inch and as a PDF, cropped to what is drawn.
 
@@ -87,8 +112,7 @@ def save_figure(fig, png, pdf, stamp=None):
     ``stamp``, the stamp of the analysis (``outputs.analysis_stamp``), goes in
     the metadata of both: ``Comment`` of the PNG, ``Subject`` of the PDF.
     """
-    fig.savefig(str(png), dpi=PNG_DPI, bbox_inches='tight', pad_inches=0.02,
-                metadata={'Comment': stamp})
+    _save_png(fig, png, stamp)
     fig.savefig(str(pdf), format='pdf', bbox_inches='tight', pad_inches=0.02,
                 metadata={'CreationDate': None, 'Subject': stamp})
 
@@ -106,6 +130,25 @@ def _legend_above(ax):
               fontsize=TICK_SIZE - 1, handlelength=1.8, columnspacing=1.0, borderaxespad=0.2)
 
 
+def window_bounds(cell_2d):
+    """Bounds of the map of a PES: a square window centred on its minimum.
+
+    Parameters
+    ----------
+    cell_2d : array-like, (2, 2)
+        Vectors a and b of the cell of the interpolation, in angstrom.
+
+    Returns
+    -------
+    tuple of float
+        ``(x0, x1, y0, y1)``: the minimum of the interpolation is at the
+        origin, and the side is ``WINDOW`` times the larger of the extents of
+        the cell along x and along y.
+    """
+    half = WINDOW * max(np.sum(np.abs(np.asarray(cell_2d)[:, :2]), axis=0)) / 2
+    return -half, half, -half, half
+
+
 def pes_map(solver, bounds=None, rows=False):
     """Grid and energies of the map of a PES.
 
@@ -114,8 +157,8 @@ def pes_map(solver, bounds=None, rows=False):
     solver : triboworkflow.vendored.physics.tribology.pes.PES
         An interpolation of the PES with its cell (``cell_2d``).
     bounds : tuple of float or None, optional
-        ``(x0, x1, y0, y1)`` of the grid, in angstrom; by default from 0 to
-        ``EXTENT`` times the extent of the cell along x and along y.
+        ``(x0, x1, y0, y1)`` of the grid, in angstrom; by default those of
+        ``window_bounds``.
     rows : bool, optional
         Evaluate the interpolation one row of the grid at a time: the memory
         of one evaluation grows with the points times the centres of the
@@ -129,9 +172,7 @@ def pes_map(solver, bounds=None, rows=False):
         Energies of the interpolation on the grid, minus their minimum.
     """
     if bounds is None:
-        a = np.sum(np.abs(solver.cell_2d[:, 0]))
-        b = np.sum(np.abs(solver.cell_2d[:, 1]))
-        bounds = (0, EXTENT[0] * a, 0, EXTENT[1] * b)
+        bounds = window_bounds(solver.cell_2d)
     x0, x1, y0, y1 = bounds
     steps = complex(0, POINTS)
     x, y = np.mgrid[x0:x1:steps, y0:y1:steps]
@@ -163,7 +204,29 @@ def path_bounds(paths):
     return low[0] - margin, high[0] + margin, low[1] - margin, high[1] + margin
 
 
-def pes_figure(solver, png, pdf, paths=None, stamp=None):
+def interpolated_positions(solver, bounds):
+    """Positions given to the interpolation of a PES, replicas included, inside ``bounds``.
+
+    Parameters
+    ----------
+    solver : triboworkflow.vendored.physics.tribology.pes.PES
+        An interpolation of the PES.
+    bounds : tuple of float
+        ``(x0, x1, y0, y1)``, in angstrom.
+
+    Returns
+    -------
+    numpy.ndarray
+        ``(n, 2)``, the centres x, y of the radial basis functions.
+    """
+    centres = np.asarray(solver._rbf.y)  # kept by scipy's RBFInterpolator
+    x0, x1, y0, y1 = bounds
+    inside = ((centres[:, 0] >= x0) & (centres[:, 0] <= x1)
+              & (centres[:, 1] >= y0) & (centres[:, 1] <= y1))
+    return centres[inside]
+
+
+def pes_figure(solver, png, pdf, paths=None, stamp=None, points_png=None):
     """Draw the map of a PES for one column of an article and save it twice.
 
     Parameters
@@ -180,6 +243,10 @@ def pes_figure(solver, png, pdf, paths=None, stamp=None):
         (``pes_map``) and has their legend above it.
     stamp : str or None, optional
         Stamp of the analysis, in the metadata of the files (``save_figure``).
+    points_png : path-like or None, optional
+        A third file: the same map, saved as a PNG with a black dot on every
+        position given to the interpolation (``interpolated_positions``), to
+        check that none is missing. ``png`` and ``pdf`` have no dots.
 
     Notes
     -----
@@ -197,7 +264,7 @@ def pes_figure(solver, png, pdf, paths=None, stamp=None):
     width = COLUMN_WIDTH - LEFT - GAP - BAR - RIGHT
     height = width * (y1 - y0) / (x1 - x0)
     total = BOTTOM + height + TOP
-    with plt.rc_context(STYLE):
+    with plt.rc_context(MAP_STYLE):
         fig = plt.figure(figsize=(COLUMN_WIDTH, total))
         try:
             ax = fig.add_axes([LEFT / COLUMN_WIDTH, BOTTOM / total, width / COLUMN_WIDTH,
@@ -216,11 +283,16 @@ def pes_figure(solver, png, pdf, paths=None, stamp=None):
                 _legend_above(ax)
             ax.set_aspect('equal')
             ax.axis([x0, x1, y0, y1])
-            _label(ax, AXIS_LABEL, AXIS_LABEL)
+            _label(ax, MAP_X_LABEL, MAP_Y_LABEL)
             bar = fig.colorbar(filled, cax=cax)
-            bar.set_label(BAR_LABEL, rotation=270, labelpad=12, fontsize=LABEL_SIZE)
+            bar.set_label(MAP_BAR_LABEL, rotation=270, labelpad=12, fontsize=TICK_SIZE)
             bar.ax.tick_params(labelsize=TICK_SIZE)
             save_figure(fig, png, pdf, stamp)
+            if points_png is not None:
+                dots = interpolated_positions(solver, (x0, x1, y0, y1))
+                ax.plot(dots[:, 0], dots[:, 1], 'o', color='black', mew=0,
+                        ms=min(DOT_SIZE, DOT_SCALE / np.sqrt(max(len(dots), 1))))
+                _save_png(fig, points_png, stamp)
         finally:
             plt.close(fig)
 

@@ -32,10 +32,40 @@ CHARGE_CASES = [name for name in golden_cases.CASES if name.startswith('charge_s
 TOLERANCES = {name: CHARGE_TOLERANCE for name in CHARGE_CASES}
 
 
+# Cases where the step match gives lateral shifts the positions of the cell that the historic
+# code loses (match.interface_shifts): {case: {shift: positions added}}.
+ADDED_POSITIONS = {'match_step_cu111_cu111': {'ontop_1-hollow_1': 1, 'bridge_1-hollow_1': 3}}
+
+
+def without_added_positions(golden, result, added):
+    """``result`` of a match case without the positions that ``added`` declares.
+
+    Every historic position has to be in the result, in the same order, and each
+    shift has to gain exactly the number of positions declared; everything else
+    is compared exactly.
+    """
+    result = copy.deepcopy(result)
+    for expected, call in zip(golden['calls'], result['calls']):
+        if call.get('entry') != ['highsym']:
+            continue
+        gained = {}
+        for shift, historic in expected['data']['inter_all'].items():
+            mine = call['data']['inter_all'][shift]
+            kept = [position for position in mine if position in historic]
+            assert kept == historic, f'{shift}: historic positions missing or moved'
+            if len(mine) > len(kept):
+                gained[shift] = len(mine) - len(kept)
+            call['data']['inter_all'][shift] = kept
+        assert gained == added
+    return result
+
+
 def differences(name, root):
     tolerance, _ = TOLERANCES.get(name, (None, None))
-    return golden_cases.compare(golden_cases.read_golden(name),
-                                golden_cases.run(name, root), tolerance)
+    golden, result = golden_cases.read_golden(name), golden_cases.run(name, root)
+    if name in ADDED_POSITIONS and root == golden_cases.VENDORED:
+        result = without_added_positions(golden, result, ADDED_POSITIONS[name])
+    return golden_cases.compare(golden, result, tolerance)
 
 
 @pytest.mark.golden

@@ -72,7 +72,13 @@ the step is not done and is analysed again.
 4. **High-symmetry points.** The matching is done again from the parameters
    of step 1, without vacuum, and the high-symmetry points of the top surface
    of the bottom slab and of the bottom surface of the top slab are found;
-   their combinations are the lateral shifts of the interface.
+   their combinations are the lateral shifts of the interface. Combinations
+   that give equivalent interfaces are one shift, and only one of them is
+   computed. Every position of the cell, from every combination, then takes
+   the label of the shift it is equivalent to: the PES is interpolated on all
+   of them. A position equivalent to two shifts stops the step (its energy
+   would be ambiguous); positions equivalent to none are listed in a warning,
+   and the PES has no energy there.
 5. **Writing.** The entries below and the files are written together, at the
    end: when any part fails, nothing is written.
 
@@ -83,11 +89,12 @@ the step is not done and is analysed again.
 | `structure.init.interface` | the interface, with vacuum (pymatgen `Structure` dict) |
 | `structure.init.bot_slab`, `structure.init.top_slab` | the two slabs strained to the common cell, placed as in the interface (pymatgen `Slab` dicts) |
 | `inter_params` | the matching parameters of the attempt that found the match |
-| `highsym` | `bot_unique`, `bot_all`, `top_unique`, `top_all`: the points of each surface, by label (`ontop_1`, `bridge_1`, `hollow_1`, …); `inter_unique`, `inter_all`: the lateral shifts of the interface, by the labels of the two points (e.g. `hollow_1-bridge_1`), the unique ones and all |
+| `highsym` | `bot_unique`, `bot_all`, `top_unique`, `top_all`: the points of each surface, by label (`ontop_1`, `bridge_1`, `hollow_1`, …); `inter_unique`, `inter_all`: the lateral shifts of the interface, by the labels of the two points (e.g. `hollow_1-bridge_1`): in `inter_unique` the ones computed, in `inter_all` every position of the cell equivalent to each of them |
 
 Each of the five entries records its provenance: the ids and Miller indices
-of the slabs, the complete matching parameters, `set_bm`, the vacuum and the
-content of the two slab files. Before writing, the entries already in the
+of the slabs, the complete matching parameters, `set_bm`, the vacuum, the
+rule that gives the lateral shifts their positions (`highsym_positions`) and
+the content of the two slab files. Before writing, the entries already in the
 document are emptied, so that nothing of an earlier interface (e.g. points
 whose labels no longer exist) is left among the new data.
 
@@ -127,7 +134,7 @@ Cu111_Al111: interface Cu111_Al111: Al(111) (slab 2, Al111) on top of Cu(111) (s
 Cu111_Al111: match found at attempt 1
 Cu111_Al111: parameters used: max_area = 160 angstrom^2, max_length_tol = 0.02, max_area_ratio_tol = 0.05, max_angle_tol = 0.4 (never enlarged), interface_distance = 2.0, strain weights = 140.0, 76.0 (slab 1, slab 2)
 Cu111_Al111: strain of the top slab: a +1.150 %, b +1.150 %, gamma -0.000 deg; of the bottom slab: a -0.614 %, b -0.614 %, gamma -0.000 deg
-Cu111_Al111: high-symmetry points: 6 lateral shifts (inter_unique), 6 in all (inter_all)
+Cu111_Al111: high-symmetry points: 6 lateral shifts (inter_unique), at 756 positions of the cell (inter_all)
 Cu111_Al111: interface written in match/interface.extxyz and match/interface.json
 ```
 
@@ -141,7 +148,8 @@ debug level only.
 The step is done when the five entries exist and their provenance is the one
 that the settings and the slab files give now. Changing a slab file, a key
 of `[interface.inter_params]`, a bulk modulus with `set_bm = true`, or
-`set_bm`, makes it run again at the next `analyse match`, or in a job of its
+`set_bm`, or using a version of the package that gives the positions by
+another rule, makes it run again at the next `analyse match`, or in a job of its
 own from the next pass of the orchestrator; the entries of the later steps computed from the old interface
 are then no longer current. Changing `formula`, `name` or `id` gives
 another interface: `id` names another system; `formula` and `name` differ
@@ -297,8 +305,8 @@ the energies of its high-symmetry points; neither runs a calculation:
 
 | Step | PES interpolated | Entries read | Figure |
 |---|---|---|---|
-| `plotpes` | `pes`, relaxed along z | `highsym` (of `match`), `pes.data` | `plotpes/pes_<name>.png`, `.pdf` |
-| `plotpes_scf` | `pes_scf`, static | `highsym` (of `match`), `pes_scf.data` | `plotpes_scf/pes_<name>.png`, `.pdf` |
+| `plotpes` | `pes`, relaxed along z | `highsym` (of `match`), `pes.data` | `plotpes/pes_<name>.png`, `.pdf`, `pes_<name>_points.png` |
+| `plotpes_scf` | `pes_scf`, static | `highsym` (of `match`), `pes_scf.data` | `plotpes_scf/pes_<name>.png`, `.pdf`, `pes_<name>_points.png` |
 
 Each runs when listed in `[interface].steps`, also both, and neither is the
 default. `<name>` is the name of the interface in the document
@@ -321,16 +329,27 @@ as a PNG of 600 dpi and as a PDF (vector, for LaTeX).
    copies) and interpolated with radial basis functions (thin-plate spline,
    smoothing 1e-3), then evaluated on a grid of 50 points per Å^2. This is
    done twice, as in TribChem: with the energies in eV, then in J/m^2.
-3. **Figure.** The interpolation in J/m^2 is evaluated on the grid of the
-   figure of TribChem (2 x 2 cells, 300 x 300 points, the minimum at zero)
-   and drawn with its levels and colours (40 levels, `RdYlBu_r`), laid out
-   for one column of a two-column article: no title, a width of 8.5 cm, the
-   map with the ratio of its axes, the colour bar as tall as the map and
-   labelled ΔE (J/m^2), the energy above the minimum (not the adhesion
-   energy), labels of 9 points and ticks of 8, cropped to what is drawn;
-   saved as a PNG of 600 dpi and as a PDF. TribChem's own figure (7 x 7
-   inches, 300 dpi, with a title, the bar labelled E_adh) is not drawn.
-4. **Writing.** The entries and the two files of the figure are written
+3. **Figure.** The interpolation in J/m^2 is evaluated on 300 x 300 points of
+   a square window centred on the minimum, 1.1 times as wide as the larger
+   extent of the cell along x and y, so that at least one cell is shown in
+   both directions, and drawn with the levels and colours of TribChem's figure
+   (40 levels, `RdYlBu_r`, the minimum of the window at zero). The figure is
+   laid out for one column of a two-column article: no title, a width of
+   8.5 cm, sans-serif text of 9 points (labels `x (Å)`, `y (Å)`) and 8 (ticks
+   and label of the colour bar), the colour bar as tall as the map and
+   labelled `energy above the minimum (J/m^2)` (not the adhesion energy),
+   cropped to what is drawn; saved as a PNG of 600 dpi and as a PDF.
+   TribChem's own figure (two cells from the origin, 7 x 7 inches, 300 dpi,
+   with a title, the bar labelled E_adh) is not drawn.
+
+   **Positions of the interpolation.** The same map is saved once more, in
+   `pes_<name>_points.png`, with a black dot on every position given to the
+   interpolation (the points of `highsym.inter_all` and their periodic
+   replicas); the dots get smaller when the window holds many. It is there to
+   check the surface: dots that miss some of the high-symmetry positions, or a
+   map that lacks the symmetry of the surfaces, are a sign of a problem. The
+   figure for the article has no dots.
+4. **Writing.** The entries and the three files of the figure are written
    together, at the end: when any part fails, or the entries read change
    during the interpolation, nothing is written and no figure is left.
 
@@ -355,6 +374,7 @@ so their figures never overwrite each other.
 |---|---|
 | `pes_<name>.png` | the figure of the PES in J/m^2 for one column of an article, 600 dpi |
 | `pes_<name>.pdf` | the same, vector |
+| `pes_<name>_points.png` | the same map with the positions given to the interpolation, 600 dpi: to check the surface |
 
 ### Where they run
 
@@ -388,7 +408,7 @@ The command holds the lock of the run for the whole interpolation; the job
 does not take it, and writes only the entries of its step and its outcome.
 An interpolation stopped before its end writes nothing, and the next one
 starts it from the beginning; an interpolation completed is recognised from
-its entries, their provenance and the two files of its figure with the
+its entries, their provenance and the three files of its figure with the
 stamp of that provenance (*Files of an analysis* below), without
 interpolating again.
 
@@ -428,7 +448,7 @@ figure.
 <step>: interpolation in J/m^2 and figure: <seconds> s
 <system>: <step>: PES <pes> (<calc_type>) interpolated: <n> high-symmetry points, <m> in the cell, <k> after removing the duplicates
 <system>: interpolation in eV <seconds> s, in J/m^2 with the figure <seconds> s
-<system>: figure written in <step>/: pes_<name>.png and pes_<name>.pdf
+<system>: figure written in <step>/: pes_<name>.png and pes_<name>.pdf; with the positions of the interpolation: pes_<name>_points.png
 ```
 
 What the interpolation code prints goes to the log at debug level only.
@@ -436,8 +456,9 @@ What the interpolation code prints goes to the log at debug level only.
 ### When the steps run again
 
 An interpolation step is done when its four entries exist, their provenance
-is the one the entries read give now, and the PNG and the PDF of its figure
-exist (a run analysed before the PDF was written is analysed again once).
+is the one the entries read give now, and the three files of its figure
+exist (a run analysed before the PDF or the figure of the positions was
+written is analysed again once).
 Analysing its
 PES again (new calculations, other settings, a new `match`) removes the
 interpolation, which is then done again; a figure removed makes the step run
@@ -538,12 +559,13 @@ whole path. The profiles are in `shear.output` (below).
 | File, in `systems/<system>/shear/` | Content |
 |---|---|
 | `shear.output` | text: the system and the time; the parameters (`[interface.shear]`, `[interface.shear.mep]`, the method, the points and centres of the interpolation); a table with `shear_strength_GPa`, `nstep` and `tol` of each string, as in the entries; for each string its profile, one row per point of the path, with the columns below |
-| `mep_<name>.png`, `.pdf` | the map of the PES on which the paths were found (ΔE, the energy above its minimum, in J/m^2, as the figure of `plotpes`), with the three paths drawn on it in three colours (two can run on the same line): the best straight line, along x, along y; the map covers the paths, with a margin, and their legend is above it |
+| `mep_<name>.png`, `.pdf` | the map of the PES on which the paths were found (the energy above its minimum, in J/m^2, drawn as the figure of `plotpes`), with the three paths drawn on it in three colours (two can run on the same line): the best straight line, along x, along y; the map covers the paths, with a margin, and their legend is above it |
 | `mep_profile_<name>.png`, `.pdf` | along each path, against the length along it: above ΔE (`ve`), below the shear stress, 10 times `force`, in GPa; the largest absolute value of the shear stress is the shear strength |
 
 `<name>` is the name of the interface, as in the figure of `plotpes`. The
-figures are sized for one column of an article, as that one: 8.5 cm, serif
-text of 8 and 9 points, PNG of 600 dpi and PDF, no title.
+figures are sized for one column of an article, as that one: 8.5 cm, text of
+8 and 9 points (sans-serif in the map, serif in the profiles), PNG of 600 dpi
+and PDF, no title.
 
 | Column of a profile | Unit | Content |
 |---|---|---|

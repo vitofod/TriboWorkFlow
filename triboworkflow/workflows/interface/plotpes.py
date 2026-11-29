@@ -40,8 +40,10 @@ step current: they have their provenance each (``pes.pes_leaves``). The
 figure (energies in J/m^2), sized for one column of an article, is saved
 twice in the folder of the system: ``<step>/pes_<name>.png`` (600 dpi) and
 ``<step>/pes_<name>.pdf``, ``<name>`` the name of the interface in the
-document; it is not stored in the document. The two steps write in two
-folders, so their figures never overwrite each other.
+document. A third file, ``<step>/pes_<name>_points.png``, is the same map
+with a dot on every position given to the interpolation, to check that the
+surface is complete. None of them is stored in the document. The two steps
+write in two folders, so their figures never overwrite each other.
 
 Cost: the interpolation solves a dense linear system on all the points
 replicated (144 times the points left after the duplicates), whose matrix
@@ -67,7 +69,7 @@ file of the figure carries the stamp of the provenance saved
 document and the figure as they were; one after it leaves a figure whose
 stamp is not the one saved, which does not make the step done, and the next
 analysis starts from the beginning. A step done is recognised from its
-entries, their provenance and the two files of the figure with its stamp,
+entries, their provenance and the three files of the figure with its stamp,
 without interpolating again.
 
 Notes
@@ -116,7 +118,7 @@ from triboworkflow.vendored.physics.base.units import Converter
 from triboworkflow.vendored.physics.tribology.potensurf import get_pes
 
 from .chain import upstream_done, upstream_entries_done
-from .figures import figure_paths, pes_figure
+from .figures import figure_paths, pes_figure, points_path
 from .match import COLLECTION, FILTER_KEYS, match_parameters, match_provenance, set_filter
 from .outputs import analysis_stamp, written_by
 from .pes import CALC_TYPES, ID_KEYS, PES_TYPE, RelaxedPesStep, StaticPesStep, pes_entry
@@ -245,8 +247,14 @@ def interface_name(ids):
 
 def figure_path(sdir, name, title):
     """PNG of the figure of the step ``name``: ``<step>/pes_<title>.png`` in the folder of the
-    system; the PDF is next to it (``figures.figure_paths``)."""
+    system; the other files of the figure are next to it (``figure_files``)."""
     return sdir / name / f'pes_{title}.png'
+
+
+def figure_files(figure):
+    """The files of the figure of ``figure_path``: its PNG and PDF, and the PNG with the
+    positions given to the interpolation (``figures.points_path``)."""
+    return [*figure_paths(figure), points_path(figure)]
 
 
 def partial_path(figure):
@@ -408,9 +416,10 @@ def interpolate(inputs, figures=None, stamp=None):
     Parameters
     ----------
     inputs : PlotPesInputs
-    figures : tuple of pathlib.Path or None, optional
-        PNG and PDF where the figure of the PES in J/m^2 is saved
-        (``figures.pes_figure``); None: no figure.
+    figures : sequence of pathlib.Path or None, optional
+        PNG, PDF and PNG with the positions given to the interpolation, where
+        the figure of the PES in J/m^2 is saved (``figures.pes_figure``, in the
+        order of ``figure_files``); None: no figure.
     stamp : str or None, optional
         ``outputs.analysis_stamp`` of the analysis, in the metadata of the figure.
 
@@ -443,7 +452,8 @@ def interpolate(inputs, figures=None, stamp=None):
             solver, v_list_jm2, data_jm2, _ = get_pes(hs_all, unique_values[1], cell,
                                                       title=pes_name, to_fig=None)
             if figures is not None:
-                pes_figure(solver, *figures, stamp=stamp)
+                png, pdf, points = figures
+                pes_figure(solver, png, pdf, stamp=stamp, points_png=points)
             end = time.perf_counter()
             logger.info('%s: interpolation in J/m^2 and figure: %.1f s', inputs.name, end - middle)
     finally:
@@ -502,7 +512,8 @@ def describe(inputs, interpolation, figure):
         f'{interpolation.points} after removing the duplicates',
         f'interpolation in eV {ev:.1f} s, in J/m^2 with the figure {jm2:.1f} s',
         f'figure written in {figure.parent.name}/: '
-        + ' and '.join(path.name for path in figure_paths(figure)),
+        + ' and '.join(path.name for path in figure_paths(figure))
+        + f'; with the positions of the interpolation: {points_path(figure).name}',
     ]
 
 
@@ -527,8 +538,8 @@ class PlotPesStep(Step):
     manual_analysis = True
 
     def done(self, run_dir, system):
-        """Whether the entries are done (``entries_done``) and the PNG and PDF of the figure
-        were written by the analysis saved (``outputs.written_by``)."""
+        """Whether the entries are done (``entries_done``) and the files of the figure
+        (``figure_files``) were written by the analysis saved (``outputs.written_by``)."""
         current = self._current(run_dir, system, upstream_done)
         return current is not None and written_by(*self._exports(run_dir, system, *current))
 
@@ -578,7 +589,7 @@ class PlotPesStep(Step):
     def _exports(self, run_dir, system, document, inputs):
         figure = figure_path(system_dir(run_dir, system), self.name, inputs.title)
         provenance = document.provenance(interpolation_leaves(inputs.pes)[0])
-        return list(figure_paths(figure)), analysis_stamp(provenance)
+        return figure_files(figure), analysis_stamp(provenance)
 
     def expected(self, run_dir, system):
         """``highsym`` with the provenance of ``match``, ``<pes>.data`` with that of the PES step."""
@@ -609,7 +620,7 @@ class PlotPesStep(Step):
         inputs = plotpes_inputs(sdir, read_system(sdir), settings, self.name)
         provenance = plotpes_provenance(inputs)
         figure = figure_path(sdir, self.name, inputs.title)
-        figures = figure_paths(figure)
+        figures = figure_files(figure)
         partials = [partial_path(path) for path in figures]
         figure.parent.mkdir(parents=True, exist_ok=True)
         try:
