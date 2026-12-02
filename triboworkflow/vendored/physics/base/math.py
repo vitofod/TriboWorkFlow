@@ -1,21 +1,21 @@
 # --- TribChem code vendored by TriboWorkFlow ---------------------------------
-# Unchanged except for the imports. Do not edit: tests/vendoring.py
-# compares this file with the original.
+# Unchanged except for the imports and the authorship notices of the
+# group. Do not edit: tests/vendoring.py compares this file with the
+# original.
 # Source: tribchem/physics/base/math.py
 # Version: tribchem_devel-align_elisa_w_devel
 # Source SHA-256: e31aea7c59f0e20499958936a582fec9009d33dc26980e4509aad7761bccff0a
+# Canonical SHA-256: 73cd23fdedd806ddf100f25d2b208cb4a42c25c08f07c8de7b7608c4c31ea5c4
 # Copied: 2026-10-22
 # Licence: CC BY-SA 4.0, see NOTICE
 # Kind: whole
 # Imports: tribchem.* -> triboworkflow.vendored.*
 # --- end of the TriboWorkFlow header -----------------------------------------
 """
-Created on Fri Nov 20 16:23:41 2020
-
+Imported from Tribchem
 Useful physics models and math functions to interpolate, integrate, etc...
 Try to build an innovative way of calculating the mep, based on GA
 
-@author: glosi000
 """
 
 

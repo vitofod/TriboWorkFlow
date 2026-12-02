@@ -1,4 +1,5 @@
-"""TribChem code recovered unchanged except for the imports.
+"""TribChem code recovered unchanged except for the imports and the notices
+that name the authors of the group (its Copyright line stays).
 
 The tree mirrors tribchem/ of the TribChem sources: physics/ and highput/
 hold the modules the interface workflows need, with the data files they read

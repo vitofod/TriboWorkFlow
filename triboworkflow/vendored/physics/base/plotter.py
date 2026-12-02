@@ -1,9 +1,11 @@
 # --- TribChem code vendored by TriboWorkFlow ---------------------------------
-# Unchanged except for the imports. Do not edit: tests/vendoring.py
-# compares this file with the original.
+# Unchanged except for the imports and the authorship notices of the
+# group. Do not edit: tests/vendoring.py compares this file with the
+# original.
 # Source: tribchem/physics/base/plotter.py
 # Version: tribchem_devel-align_elisa_w_devel
 # Source SHA-256: 3204913ab76bd75c32bd92903bafe9bb5bc14a090d60982012c663af69aaf18d
+# Canonical SHA-256: 6a414b4737b5bdcbaf98507dc3cbfbe1c9681db354bd74275ad4d611bdd8f6ef
 # Copied: 2026-10-22
 # Licence: CC BY-SA 4.0, see NOTICE
 # Kind: whole
@@ -12,11 +14,9 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Created on Wed Oct  7 15:46:24 2020
-
+Imported from Tribchem
 Utility tools to calculate the High Simmetry (HS) points for slab and interface
 
-@author: glosi000
 """
 
 import numpy as np

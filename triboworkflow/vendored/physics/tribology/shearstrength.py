@@ -1,9 +1,11 @@
 # --- TribChem code vendored by TriboWorkFlow ---------------------------------
-# Unchanged except for the imports. Do not edit: tests/vendoring.py
-# compares this file with the original.
+# Unchanged except for the imports and the authorship notices of the
+# group. Do not edit: tests/vendoring.py compares this file with the
+# original.
 # Source: tribchem/physics/tribology/shearstrength.py
 # Version: tribchem_devel-align_elisa_w_devel
 # Source SHA-256: 2272cfe1abebc81a13f8a59942ea98780b5cf8cbf9dede0e190900cc8fc48c14
+# Canonical SHA-256: fe6f87e46bb5e92b6e629fc8d24ee6eb412d104f951fcfb452dff694cfa17fcb
 # Copied: 2026-10-22
 # Licence: CC BY-SA 4.0, see NOTICE
 # Kind: whole
@@ -13,11 +15,9 @@
 # -*- coding: utf-8 -*-
 
 """
-Created on Wed Oct 28 16:44:44 2020
-
+Imported from Tribchem
 Python functions to get the Shear Strength (SS) of an interface
 
-@author: glosi000
 """
 
 import numpy as np

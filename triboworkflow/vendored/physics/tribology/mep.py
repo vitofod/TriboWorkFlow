@@ -1,9 +1,11 @@
 # --- TribChem code vendored by TriboWorkFlow ---------------------------------
-# Unchanged except for the imports. Do not edit: tests/vendoring.py
-# compares this file with the original.
+# Unchanged except for the imports and the authorship notices of the
+# group. Do not edit: tests/vendoring.py compares this file with the
+# original.
 # Source: tribchem/physics/tribology/mep.py
 # Version: tribchem_devel-align_elisa_w_devel
 # Source SHA-256: 11bb7e61ebbef0605548b20aaaf3fcdbc75535228d94676175e169ae5e5572b0
+# Canonical SHA-256: d4333408466b91aa3febf7d6a5d843ffdb7dd0760ac6a1299741672ff217ad4b
 # Copied: 2026-10-22
 # Licence: CC BY-SA 4.0, see NOTICE
 # Kind: whole
@@ -12,8 +14,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Created on Wed Oct 28 16:40:41 2020
-
+Imported from Tribchem
 Modules containing features to get the Minimum Energy Path (MEP) on top of a 
 potential energy surface. The MEP can be calculated with different techniques:
     - 0-temperature string method
@@ -21,17 +22,13 @@ potential energy surface. The MEP can be calculated with different techniques:
     also includes functions to evaluate the optimal
 starting MEP, and diffe
 
-@author: glosi000, mferrario
 
 """
 
-__author__ = 'Gabriele Losi, Mauro Ferrario'
 __version__ = "1.1.0"
 __credits__ = 'Code based on the `interface-workflow` package, MIT License. '\
               'https://github.com/mcrighi/interface-workflow'
-__copyright__ = 'Copyright 2021, Prof. M. Clelia Righi, University of Bologna'
-__contact__ = 'clelia.righi@unibo.it'
-__date__ = 'October 28th, 2020'
+__copyright__ = 'Copyright Prof. M. Clelia Righi, University of Bologna'
 
 
 import os

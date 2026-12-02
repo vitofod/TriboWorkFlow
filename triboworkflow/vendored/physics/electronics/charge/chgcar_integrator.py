@@ -1,9 +1,11 @@
 # --- TribChem code vendored by TriboWorkFlow ---------------------------------
-# Unchanged except for the imports. Do not edit: tests/vendoring.py
-# compares this file with the original.
+# Unchanged except for the imports and the authorship notices of the
+# group. Do not edit: tests/vendoring.py compares this file with the
+# original.
 # Source: tribchem/physics/electronics/charge/chgcar_integrator.py
 # Version: tribchem_devel-align_elisa_w_devel
 # Source SHA-256: 5a9d0d009fb6dd3cb046db56108a861d5d2946d2c81fc9c0b9065170119ea3ae
+# Canonical SHA-256: a49a609749de07b383bd1209a67ff55eed8f10afec775ce9d8de78a2875666f6
 # Copied: 2026-10-22
 # Licence: CC BY-SA 4.0, see NOTICE
 # Kind: whole
@@ -12,19 +14,13 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Created on Mon Apr 12 14:23:46 2021
-
+Imported from Tribchem
 Module containing different functions and tools to read and analyze CHGCAR files.
 
-Author: Jacopo Mascitelli (jmascitelli)
-Copyright 2021, Prof. M.C. Righi, TribChem, ERC-SLIDE, University of Bologna
+Copyright Prof. M.C. Righi, TribChem, ERC-SLIDE, University of Bologna
 
 """
 
-__author__ = 'Jacopo Mascitelli'
-__copyright__ = 'Copyright 2021, Prof. M.C. Righi, TribChem, ERC-SLIDE, University of Bologna'
-__contact__ = 'clelia.righi@unibo.it'
-__date__ = 'April 12th, 2020'
 
 
 from pymatgen.io.vasp.outputs import Chgcar

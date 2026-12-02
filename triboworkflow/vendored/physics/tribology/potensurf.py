@@ -1,9 +1,11 @@
 # --- TribChem code vendored by TriboWorkFlow ---------------------------------
-# Unchanged except for the imports. Do not edit: tests/vendoring.py
-# compares this file with the original.
+# Unchanged except for the imports and the authorship notices of the
+# group. Do not edit: tests/vendoring.py compares this file with the
+# original.
 # Source: tribchem/physics/tribology/potensurf.py
 # Version: tribchem_devel-align_elisa_w_devel
 # Source SHA-256: 7ade067f83261bc6abd47d498431a770ef145dec71fd68007844db8e8b750204
+# Canonical SHA-256: acaf25f5f74a35761524a61813d77fabdf06a09cfa850e6534ef7720c99802e7
 # Copied: 2026-10-22
 # Licence: CC BY-SA 4.0, see NOTICE
 # Kind: whole
@@ -13,11 +15,9 @@
 # -*- coding: utf-8 -*-
 
 """
-Created on Wed Sep 30 18:12:33 2020
-
+Imported from Tribchem
 Python functions to get the Potential Energy Surface (PES) of an interface
 
-@author: glosi000
 """
 
 import numpy as np

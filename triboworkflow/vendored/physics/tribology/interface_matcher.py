@@ -1,9 +1,11 @@
 # --- TribChem code vendored by TriboWorkFlow ---------------------------------
-# Unchanged except for the imports. Do not edit: tests/vendoring.py
-# compares this file with the original.
+# Unchanged except for the imports and the authorship notices of the
+# group. Do not edit: tests/vendoring.py compares this file with the
+# original.
 # Source: tribchem/physics/tribology/interface_matcher.py
 # Version: tribchem_devel-align_elisa_w_devel
 # Source SHA-256: 188fced1dee67e7568e8fbac02f18271caa1428335b7648a5447530b12c26399
+# Canonical SHA-256: 5b7f401b51d959b815526b779513394abb1c737c63452eef9d265bfae975b293
 # Copied: 2026-10-22
 # Licence: CC BY-SA 4.0, see NOTICE
 # Kind: whole
@@ -12,8 +14,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Created on Thu Jul  1 16:39:05 2021
-
+Imported from Tribchem
 Class and methods that deal with matching interface structures.
 
 The module contains:

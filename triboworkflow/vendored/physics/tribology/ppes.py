@@ -1,9 +1,11 @@
 # --- TribChem code vendored by TriboWorkFlow ---------------------------------
-# Unchanged except for the imports. Do not edit: tests/vendoring.py
-# compares this file with the original.
+# Unchanged except for the imports and the authorship notices of the
+# group. Do not edit: tests/vendoring.py compares this file with the
+# original.
 # Source: tribchem/physics/tribology/ppes.py
 # Version: tribchem_devel-align_elisa_w_devel
 # Source SHA-256: a30656816e0d9de5b8aa5e74f122547d6aa748336139c5396945441ff3982af8
+# Canonical SHA-256: 4754a148e4bcd38d263f60a0d5ce2406c95faa02bf73cfdbc9c64884a74f4780
 # Copied: 2026-10-22
 # Licence: CC BY-SA 4.0, see NOTICE
 # Kind: whole
@@ -12,12 +14,10 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Created on Wed Feb 24 16:30:35 2021
-
+Imported from Tribchem
 Math models to parametrize the Potential Energy Surface.
 
-Author: Gabriele Losi (glosi000)
-Copyright 2021, Prof. M.C. Righi, TribChem, University of Bologna
+Copyright Prof. M.C. Righi, TribChem, University of Bologna
 
 """
 

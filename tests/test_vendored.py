@@ -80,6 +80,13 @@ def test_matches_tribchem(rel):
      '\n# note\ndef remove_matching_files'),
     # a byte copy
     ('physics/tribology/defaults_tribo.json', '\n', ' \n'),
+    # the authorship edit: a notice of the group put back, a text changed in an edited
+    # module, the hash of the edit, a notice of another author removed
+    ('physics/base/units.py', 'Imported from Tribchem\n',
+     'Imported from Tribchem\n@author: glosi000\n'),
+    ('physics/base/units.py', 'conversion factors', 'conversion factor'),
+    ('physics/base/units.py', '# Canonical SHA-256: ', '# Canonical SHA-256: 0'),
+    ('physics/tribology/interface_matcher.py', '    Author: Michael Wolloch\n', ''),
 ])
 def test_check_detects_changes(tmp_path, rel, old, new):
     data = (vendoring.VENDORED / rel).read_bytes()

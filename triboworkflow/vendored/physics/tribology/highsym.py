@@ -1,9 +1,11 @@
 # --- TribChem code vendored by TriboWorkFlow ---------------------------------
-# Unchanged except for the imports. Do not edit: tests/vendoring.py
-# compares this file with the original.
+# Unchanged except for the imports and the authorship notices of the
+# group. Do not edit: tests/vendoring.py compares this file with the
+# original.
 # Source: tribchem/physics/tribology/highsym.py
 # Version: tribchem_devel-align_elisa_w_devel
 # Source SHA-256: 3a285f16148d870fb067a02d4763c11f5b287f2f8d10dcb6092179b36807338b
+# Canonical SHA-256: e86ac1316f4ca204b612490b416a1356a16a8ce6aca4e2d08702fcf86e68f4f0
 # Copied: 2026-10-22
 # Licence: CC BY-SA 4.0, see NOTICE
 # Kind: whole
@@ -12,8 +14,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Created on Tue Sep 22 14:52:15 2020
-
+Imported from Tribchem
 Calculate the High Simmetry (HS) points for slab and interface
 
 The module contains the following functions:
@@ -23,8 +24,7 @@ The module contains the following functions:
     - normalize_hs_dict
     - pbc_hspoints
 
-    Author: Gabriele Losi (glosi000)
-    Copyright 2021, Prof. M.C. Righi, TribChem, ERC-SLIDE, University of Bologna
+    Copyright Prof. M.C. Righi, TribChem, ERC-SLIDE, University of Bologna
  
     - fix_hs_dicts
     - assign_replicate_points
@@ -35,10 +35,6 @@ The module contains the following functions:
 
 """
 
-__author__ = 'Gabriele Losi'
-__copyright__ = 'Copyright 2021, Prof. M.C. Righi, TribChem, ERC-SLIDE, University of Bologna'
-__contact__ = 'clelia.righi@unibo.it'
-__date__ = 'February 8th, 2021'
 
 import numpy as np
 from ase import Atoms

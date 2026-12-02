@@ -1,9 +1,11 @@
 # --- TribChem code vendored by TriboWorkFlow ---------------------------------
-# Unchanged except for the imports. Do not edit: tests/vendoring.py
-# compares this file with the original.
+# Unchanged except for the imports and the authorship notices of the
+# group. Do not edit: tests/vendoring.py compares this file with the
+# original.
 # Source: tribchem/physics/base/shaper.py
 # Version: tribchem_devel-align_elisa_w_devel
 # Source SHA-256: 28928c31266abf4e10493a943d6af1783201bc530c98516d3dacc41a68c05232
+# Canonical SHA-256: a42567ad2c133273c094a154ef0b88a2b3651b55fb374f7f8301c1c2c2aa155c
 # Copied: 2026-10-22
 # Licence: CC BY-SA 4.0, see NOTICE
 # Kind: whole
@@ -12,8 +14,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Created on Wed Apr 21 01:05:05 2021
-
+Imported from Tribchem
 Class and methods that deal with the general Shaper of structures.
 
 The module contains:
@@ -38,7 +39,6 @@ The module contains:
 
 __author__ = 'Fırat Yalçın'
 __contact__ = 'firat.yalcin@univie.ac.at'
-__date__ = 'April 21st, 2021'
 
 import warnings
 from collections import defaultdict

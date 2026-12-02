@@ -1,9 +1,11 @@
 # --- TribChem code vendored by TriboWorkFlow ---------------------------------
-# Unchanged except for the imports. Do not edit: tests/vendoring.py
-# compares this file with the original.
+# Unchanged except for the imports and the authorship notices of the
+# group. Do not edit: tests/vendoring.py compares this file with the
+# original.
 # Source: tribchem/highput/utils/errors.py
 # Version: tribchem_devel-align_elisa_w_devel
 # Source SHA-256: fe2816fa1a1c29dbd80eef91eeb7ce9395c0841ce0249ab815824e4bae596e1d
+# Canonical SHA-256: 3efebde8c4b9c9b7c928f016bfa53bac40f5d28816d999ade27c75453ec7b095
 # Copied: 2026-10-22
 # Licence: CC BY-SA 4.0, see NOTICE
 # Kind: whole
@@ -12,17 +14,12 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Created on Mon Feb  8 16:03:22 2021
-
+Imported from Tribchem
 Custom errors for any Firetasks and Workflow.
 
-@author: glosi000
 """
 
-__author__ = 'Gabriele Losi'
 __copyright__ = 'Prof. M.C. Righi, University of Bologna'
-__contact__ = 'clelia.righi@unibo.it'
-__date__ = 'February 8th, 2021'
 
 
 from pymatgen.core.surface import Slab

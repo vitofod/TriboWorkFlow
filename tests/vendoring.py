@@ -7,16 +7,19 @@ tribchem/<same relative path> of the TribChem sources and is one of:
 - a whole module: a provenance header, then the original file in which only
   the import statements of TribChem modules are rewritten ('tribchem.' ->
   'triboworkflow.vendored.', or the redirects listed in the header as
-  'Import line N');
+  'Import line N') and, where the header has a 'Canonical SHA-256', the
+  authorship notices of the group are removed (see canonical);
 - a partial module: a provenance header listing the original line ranges of
   the statements kept, then those statements, unchanged except for the same
-  import rewriting and separated by blank lines only.
+  import rewriting and the same authorship edit, and separated by blank lines
+  only.
 
 Without the sources, byte copies and rebuilt whole modules are compared with
 the SHA-256 manifest of the sources (envs/historic/tribchem-source.sha256),
-and the statements of partial modules with the hashes in their header. Given
-the sources, the original files are checked against the manifest and the
-recorded hashes against the original lines.
+or with the 'Canonical SHA-256' of their header, and the statements of partial
+modules with the hashes in their header. Given the sources, the original files
+are checked against the manifest and the recorded hashes against the original
+lines.
 
 Usage: python tests/vendoring.py [<TribChem folder with setup.py>]
 """
@@ -43,7 +46,7 @@ END = '# --- end of the TriboWorkFlow header '
 OLD, NEW = 'tribchem.', 'triboworkflow.vendored.'
 REQUIRED = ('Source', 'Version', 'Source SHA-256', 'Copied', 'Licence', 'Kind')
 
-FIELD = re.compile(r'^# (Source|Version|Source SHA-256|Copied|Licence|Kind): (.+)$')
+FIELD = re.compile(r'^# (Source|Version|Source SHA-256|Canonical SHA-256|Copied|Licence|Kind): (.+)$')
 REDIRECT = re.compile(r'^# Import line (\d+): (\S+) -> (\S+)$')
 STATEMENT = re.compile(r'^# Statement lines (\d+)-(\d+): ([0-9a-f]{64})$')
 
@@ -59,6 +62,47 @@ def sha256(data):
     if isinstance(data, str):
         data = data.encode()
     return hashlib.sha256(data).hexdigest()
+
+
+# Authorship. The vendored files do not keep the notices that name the authors of
+# the group (names, e-mail, dates of creation) nor the year of its copyright. Its
+# Copyright line stays, and so does every notice of another author (Author,
+# Copyright, Credits). `canonical` is the one definition of that edit: it gives the
+# same text for an original and for its vendored file, which also has the line
+# IMPORTED at the start of its docstring.
+IMPORTED = 'Imported from Tribchem'
+GROUP = r'(?:Gabriele Losi|glosi000|Mauro Ferrario|mferrario|Jacopo Mascitelli|jmascitelli)'
+NOTICES = (  # removed with the line that holds them
+    re.compile(r'^Created on [^\n]*\n(?:[ \t]*\n)?', re.M),
+    re.compile(rf'^{IMPORTED}\n', re.M),
+    re.compile(rf'^[ \t]*(?:@author|Author):[ \t]*{GROUP}[^\n]*\n', re.M),
+    re.compile(rf"^__author__ = '{GROUP}[^'\n]*'\n", re.M),
+    re.compile(r"^__contact__ = 'clelia\.righi@unibo\.it'\n", re.M),
+    re.compile(r'^__date__ = [^\n]*\n', re.M),
+    re.compile(r"^[ \t]*print\('(?:Author|Contact) *: ' \+ __(?:author|contact)__\)\n", re.M),
+)
+COPYRIGHT_LINE = re.compile(r'^[ \t]*Copyright (?:\d{4}, )?Prof', re.M)
+COPYRIGHT_DUNDER = re.compile(r'^__copyright__ = [^\n]*\n', re.M)  # kept without a Copyright line
+COPYRIGHT_YEAR = re.compile(r'Copyright \d{4}, (?=Prof)')
+
+
+def canonical(text):
+    """text without the authorship notices of the group and the year of its copyright."""
+    for notice in NOTICES:
+        text = notice.sub('', text)
+    if COPYRIGHT_LINE.search(text):
+        text = COPYRIGHT_DUNDER.sub('', text)
+    return COPYRIGHT_YEAR.sub('Copyright ', text)
+
+
+def edit_authorship(text):
+    """Vendored form of an original text: canonical, with IMPORTED opening its docstring."""
+    return re.sub(r'^"""\n', f'"""\n{IMPORTED}\n', canonical(text), count=1, flags=re.M)
+
+
+def authorship_left(text):
+    """Whether text still holds a notice that canonical removes (apart from IMPORTED)."""
+    return canonical(text) != text.replace(IMPORTED + '\n', '')
 
 
 def read_manifest():
@@ -135,10 +179,10 @@ def check_partial(body, header, original=None):
         b = node.end_lineno
         covered.update(range(a, b + 1))
         text = restore_imports('\n'.join(lines[a - 1:b]) + '\n', first_line=first)
-        if b - a != last - first or sha256(text) != digest:
+        if sha256(canonical(text)) != digest:
             problems.append(f'statement of original lines {first}-{last} differs')
         if original_lines is not None and \
-                sha256('\n'.join(original_lines[first - 1:last]) + '\n') != digest:
+                sha256(canonical('\n'.join(original_lines[first - 1:last]) + '\n')) != digest:
             problems.append(f'original lines {first}-{last} differ from the header hash')
     extra = [i + 1 for i, line in enumerate(lines) if line.strip() and i + 1 not in covered]
     if extra:
@@ -181,14 +225,25 @@ def check(rel, manifest, source_root=None, vendored=VENDORED):
     if header.fields['Kind'] == 'whole':
         if header.statements:
             problems.append('whole module with statement lines in the header')
-        if sha256(restore_imports(body, header.redirects)) != expected:
-            problems.append('differs from the original outside the import statements')
+        text = restore_imports(body, header.redirects)
+        canon = header.fields.get('Canonical SHA-256')
+        if canon is None:
+            if sha256(text) != expected:
+                problems.append('differs from the original outside the import statements')
+        else:
+            if sha256(canonical(text)) != canon:
+                problems.append('differs from the original outside the import statements '
+                                'and the authorship notices')
+            if original is not None and sha256(canonical(original.decode())) != canon:
+                problems.append('canonical hash differs from the original')
     elif header.fields['Kind'] == 'partial':
         if header.redirects:
             problems.append('partial module with import redirects')
         problems += check_partial(body, header, original)
     else:
         problems.append(f"unknown kind {header.fields['Kind']!r}")
+    if authorship_left(body):
+        problems.append('notices of the authors of the group left')
     return problems
 
 

@@ -1,9 +1,11 @@
 # --- TribChem code vendored by TriboWorkFlow ---------------------------------
-# Unchanged except for the imports. Do not edit: tests/vendoring.py
-# compares this file with the original.
+# Unchanged except for the imports and the authorship notices of the
+# group. Do not edit: tests/vendoring.py compares this file with the
+# original.
 # Source: tribchem/physics/base/solidstate.py
 # Version: tribchem_devel-align_elisa_w_devel
 # Source SHA-256: 9742c6e5690f43f8b4a60e25a9b697baa23262ead8191787385ff536528a249c
+# Canonical SHA-256: 64aba5f26cfad6c935c7dfc2ac40b6135b4e21b5abc692c410af8f8b6a36264d
 # Copied: 2026-10-22
 # Licence: CC BY-SA 4.0, see NOTICE
 # Kind: whole
@@ -13,24 +15,18 @@
 # -*- coding: utf-8 -*-
 
 """
-Created on Wed Oct  7 15:46:24 2020
-
+Imported from Tribchem
 Functions to manage crystalline structures and solid state physics.
 
 The module contains the following functions:
     - orient_bulk
     - generate_slabs
 
-    Author: Gabriele Losi (glosi000)
-    Copyright 2021, Prof. M.C. Righi, TribChem, ERC-SLIDE, University of Bologna
+    Copyright Prof. M.C. Righi, TribChem, ERC-SLIDE, University of Bologna
 
 """
 
 
-__author__ = 'Gabriele Losi'
-__copyright__ = 'Copyright 2021, Prof. M.C. Righi, TribChem, ERC-SLIDE, University of Bologna'
-__contact__ = 'clelia.righi@unibo.it'
-__date__ = 'October 7th, 2021'
 
 
 import math as m

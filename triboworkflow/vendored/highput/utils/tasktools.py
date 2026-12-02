@@ -1,8 +1,8 @@
 # --- TribChem code vendored by TriboWorkFlow ---------------------------------
 # Part of the original file: the statements listed below, copied
-# unchanged except for the imports. The rest needs MongoDB,
-# FireWorks or atomate and is left out. Do not edit:
-# tests/vendoring.py compares them with the original.
+# unchanged except for the imports and the authorship notices of the
+# group. The rest needs MongoDB, FireWorks or atomate and is left out.
+# Do not edit: tests/vendoring.py compares them with the original.
 # Source: tribchem/highput/utils/tasktools.py
 # Version: tribchem_devel-align_elisa_w_devel
 # Source SHA-256: 8a86e3450c0787a18cda0b1b6e62835ca0edd25ded8d72a81df5b1fb040107f8
@@ -10,11 +10,7 @@
 # Licence: CC BY-SA 4.0, see NOTICE
 # Kind: partial
 # Imports: tribchem.* -> triboworkflow.vendored.*
-# Statement lines 3-22: c39684facd2d2135ae105d78ad12e52c8a7147d751f5f0029eeb52f4cc30b5ed
-# Statement lines 24-24: 480ba43e60c55749c9ffe31b2b9906dbb00b977d134dc5befe5125b4b5fcbdee
-# Statement lines 25-25: 6539201855057424b7d22fda3676a2416c7b4a41ce569f6526365de46bd2e70c
-# Statement lines 26-26: 3d733e2358e342859da118675966817f4f850202b3e09d30ea3abe443dad2713
-# Statement lines 27-27: b77481cae0e1bee4ebcabe50adeabf20f7d95acefe89a3fa290741c0bd357033
+# Statement lines 3-22: ba820adadc2425257a68889bbff7300035d70097cd4bcadd4df3c4010d75d34f
 # Statement lines 30-30: 261a9112a2918e2aba03e19a2f221a027ab4b6f9e946a6c39814f54e18e07dfc
 # Statement lines 32-32: bfc1294e2831a4708101009636bb0e78fbe437440b3a644d1e695b0e1b01cecb
 # Statement lines 35-35: 24d8d0319d8b483fc0f11efec902382f0ab4bcf64be61141b53347c8ec98eb2f
@@ -27,8 +23,7 @@
 # --- end of the TriboWorkFlow header -----------------------------------------
 
 """
-Created on Mon Feb 22 10:49:54 2021
-
+Imported from Tribchem
 This module contains core functionalities and features common to almost all
 the Firetasks. It provides tools to manage the input parameters of a Firetask
 and to manipulate the dictionaries to be retrieved and stored to the database
@@ -42,15 +37,10 @@ The module contains the following functions:
     - get_miller_str
     - select_struct_func
 
-    Author: Gabriele Losi (glosi000)
-    Copyright 2021, Prof. M.C. Righi, TribChem, ERC-SLIDE, University of Bologna
+    Copyright Prof. M.C. Righi, TribChem, ERC-SLIDE, University of Bologna
 
 """
 
-__author__ = 'Gabriele Losi'
-__copyright__ = 'Copyright 2021, Prof. M.C. Righi, TribChem, ERC-SLIDE, University of Bologna'
-__contact__ = 'clelia.righi@unibo.it'
-__date__ = 'February 22nd, 2021'
 
 import json
 from uuid import uuid4

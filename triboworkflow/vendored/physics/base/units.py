@@ -1,9 +1,11 @@
 # --- TribChem code vendored by TriboWorkFlow ---------------------------------
-# Unchanged except for the imports. Do not edit: tests/vendoring.py
-# compares this file with the original.
+# Unchanged except for the imports and the authorship notices of the
+# group. Do not edit: tests/vendoring.py compares this file with the
+# original.
 # Source: tribchem/physics/base/units.py
 # Version: tribchem_devel-align_elisa_w_devel
 # Source SHA-256: 2b032f3253ed7136cd22fa7b5214150fbcf9b834c2c13cab46f6309bbf113bfa
+# Canonical SHA-256: 632a45f9436324a5f0c99f04de6bc5ea80c25612b7d1853a38c92b8fb32747ba
 # Copied: 2026-10-22
 # Licence: CC BY-SA 4.0, see NOTICE
 # Kind: whole
@@ -12,12 +14,10 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Created on Sat Dec  5 11:13:09 2020
-
+Imported from Tribchem
 This module contains a class that will provide all the useful physical 
 constants and conversion factors between units
 
-@author: glosi000
 """
 
 

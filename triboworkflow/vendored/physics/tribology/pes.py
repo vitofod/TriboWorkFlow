@@ -1,9 +1,11 @@
 # --- TribChem code vendored by TriboWorkFlow ---------------------------------
-# Unchanged except for the imports. Do not edit: tests/vendoring.py
-# compares this file with the original.
+# Unchanged except for the imports and the authorship notices of the
+# group. Do not edit: tests/vendoring.py compares this file with the
+# original.
 # Source: tribchem/physics/tribology/pes.py
 # Version: tribchem_devel-align_elisa_w_devel
 # Source SHA-256: 82895fbeada949be19d70d0399033dfeb99f8cd8fadf7228d63c7db072519f80
+# Canonical SHA-256: f9a6c471f79b6d427992ac2499aee9d390c0f63fb1d7e6c311209bdbd1fb160c
 # Copied: 2026-10-22
 # Licence: CC BY-SA 4.0, see NOTICE
 # Kind: whole
@@ -12,8 +14,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Created on Thu Mar 11 15:07:18 2021
-
+Imported from Tribchem
 Manage the calculation of the Potential Energy Surface (PES) through an high
 level class interface. A PES object can be created and the Minimum Energy Path 
 (MEP) and the Shear Strength can be evaluated.
@@ -72,13 +73,10 @@ Version 1.0.0
 
 """
 
-__author__ = 'Gabriele Losi'
 __version__ = "1.1.0"
 __credits__ = 'Code based on the `interface-workflow` package, MIT License. '\
               'https://github.com/mcrighi/interface-workflow'
-__copyright__ = 'Copyright 2021, Prof. M. Clelia Righi, University of Bologna'
-__contact__ = 'clelia.righi@unibo.it'
-__date__ = 'March 11th, 2021'
+__copyright__ = 'Copyright Prof. M. Clelia Righi, University of Bologna'
 
 
 import numpy as np

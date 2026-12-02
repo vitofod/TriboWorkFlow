@@ -1,9 +1,11 @@
 # --- TribChem code vendored by TriboWorkFlow ---------------------------------
-# Unchanged except for the imports. Do not edit: tests/vendoring.py
-# compares this file with the original.
+# Unchanged except for the imports and the authorship notices of the
+# group. Do not edit: tests/vendoring.py compares this file with the
+# original.
 # Source: tribchem/physics/electronics/charge/analyzer.py
 # Version: tribchem_devel-align_elisa_w_devel
 # Source SHA-256: c61562800aeea3e2a273af6d7bfca730116892994a8c15e976c03f081d3824d8
+# Canonical SHA-256: d2e6ef5f339b3a37e1c26ced39c12ad72da9247572cb5f98e87315e93a938608
 # Copied: 2026-10-22
 # Licence: CC BY-SA 4.0, see NOTICE
 # Kind: whole
@@ -13,6 +15,7 @@
 # -*- coding: utf-8 -*-
 
 """
+Imported from Tribchem
 The module defines the QEChargeAnalyzer class for analyzing chargefiles from
 QE pp. It is currently capable to read both filplot and fileout charge files.
 It defines also the ChargeProcessor class for analyzing multiple chargefiles.
@@ -89,12 +92,9 @@ TODO :
 
 """
               
-__author__ = 'Gabriele Losi'
 __version__ = "1.3.2"
 __copyright__ = 'Prof. M.C. Righi, University of Bologna'
-__contact__ = 'clelia.righi@unibo.it'
 __related__ = 'Sci Rep 9, 17062 (2019); Comput. Mater. Sci. 154 517–29 (2018)'
-__date__ = 'October 22nd, 2020'
 
 import sys
 import os  
@@ -1990,9 +1990,7 @@ def gui_chgdisp():
           'simulations of materials.\n')
     
     print('')
-    print('Author      : ' + __author__)
     print('Copyright   : ' + __copyright__)
-    print('Contact     : ' + __contact__)
     print('Please cite : ' + __related__)
     print(''.center(int(columns), '='))
     print('')

@@ -16,13 +16,16 @@ Third-party sources
 TribChem
   Source:    https://gitlab.com/triboteam/tribchem
              (local copy: tribchem_devel-align_elisa_w_devel)
-  Copyright: Prof. M.C. Righi, University of Bologna, and the authors named
-             in each file header
+  Copyright: Prof. M.C. Righi, University of Bologna, and the other authors
+             named in some file headers
   Licence:   Creative Commons Attribution-ShareAlike 4.0 International
              (CC BY-SA 4.0), https://creativecommons.org/licenses/by-sa/4.0/
   Use:       modules copied unchanged except for the imports into
              triboworkflow/vendored/, whole or limited to the statements
-             that need neither MongoDB, FireWorks nor atomate; Firetask
+             that need neither MongoDB, FireWorks nor atomate; the only other
+             change is that the notices that name the authors of the group
+             (names, e-mail, dates of creation) are not kept: its Copyright
+             line stays. Firetask
              bodies ported with database and FireWorks calls replaced.
              ShareAlike applies to these adapted parts. Data files of
              TribChem (test PES grids, PPES curves, the slabs of a test
