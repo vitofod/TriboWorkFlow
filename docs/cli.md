@@ -8,6 +8,9 @@ interface workflow of a run. The commands are modular, one per module of
 triboworkflow [-v] [-T] <command> [-r RUN] ...
 ```
 
+A walk through a whole run, from the installation to the results, is in
+[user_guide.md](user_guide.md); this page is the reference of the commands.
+
 `-v` prints the version, `-T` the traceback of an error. Exit codes: 0 done,
 1 error (`Error: <message>` on the standard error), 2 error of use. Without
 a command the help is printed and the code is 2. `triboworkflow <command>

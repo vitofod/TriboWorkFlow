@@ -1,8 +1,10 @@
 # Settings file (TOML)
 
-Reference of the settings read by `triboworkflow.core.settings`. Examples: `examples/single_input.toml` (one `pw.x`
-input, template with placeholders) and `examples/interface.toml` (interface
-workflow, complete).
+Reference of the settings read by `triboworkflow.core.settings`. A guide that explains the tables in the order a
+run needs them is [user_guide.md](user_guide.md). Examples: `examples/single_input.toml` (one `pw.x`
+input, template with placeholders), `examples/interface.toml` (interface
+workflow, complete) and `examples/fe3c_ni/` (settings and jobscripts of a run of
+the interface workflow).
 
 ```python
 from triboworkflow.core.settings import load_settings
