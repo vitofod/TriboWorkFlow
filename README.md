@@ -1,15 +1,10 @@
 # TriboWorkFlow
 
-Workflows for the properties of solid interfaces (matching of two slabs,
-potential energy surfaces, adhesion, perpendicular PES, charge displacement,
-shear strength) with Quantum ESPRESSO, run through a batch scheduler on an HPC
-cluster. It is a port of the TribChem interface workflows that needs no
-MongoDB, FireWorks or atomate: the state of a run is a folder of plain files.
+Workflows for the properties of solid interfaces with Quantum ESPRESSO and MLIPs.
 
 **Status: pre-alpha.** Only the interface workflow with Quantum ESPRESSO
 (`pw.x`, `pp.x`) is implemented, and the examples assume Slurm. QE 7.1, 7.2
-and 7.3 are the versions the code is written for; its
-reading of `pw.x` output was checked on 7.1 and 7.2. The licence is still to be
+and 7.3 are the versions the code is written for. The licence is still to be
 decided; the licences of third-party code are in [NOTICE](NOTICE).
 
 ## Install
