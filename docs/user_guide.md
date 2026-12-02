@@ -12,6 +12,8 @@ The software is pre-alpha. It is written for people who already run Quantum
 ESPRESSO (QE) and a batch scheduler. The examples assume Slurm.
 
 Conventions: `<name>` is something you fill in; `$RUN` is the folder of a run.
+Words such as *label*, *entry*, *group* and *worker* are explained in the
+glossary (Appendix B).
 
 ## Contents
 
@@ -84,7 +86,8 @@ You need:
 - on the machine that runs the calculations: QE with `pw.x` (and `pp.x` for
   `charge`), reachable from a jobscript (a module, or a path);
 - the pseudopotentials (UPF files) of your species, in one folder;
-- a Slurm account and partition, and a parallel filesystem for the runs;
+- a batch scheduler (the examples are for Slurm) with an account and a
+  partition, and a parallel filesystem for the runs;
 - the two slab files (section 4).
 
 The repository is public:
@@ -105,7 +108,7 @@ mode (the `triboworkflow` command appears in the environment). It needs
 [uv](https://docs.astral.sh/uv/) and a Python 3.12 interpreter:
 
 ```bash
-python3.12 -m venv ~/uv-env && ~/uv-env/bin/pip install uv    # uv 0.12.23 was used
+python3 -m venv ~/uv-env && ~/uv-env/bin/pip install uv    # any Python 3 will do; uv 0.12.23 was used
 export UV=~/uv-env/bin/uv
 PYTHON=$(python3.12 -c 'import sys; print(sys.executable)') VENV=$HOME/venvs/triboworkflow \
     bash envs/dev/create_env.sh
@@ -113,8 +116,9 @@ source $HOME/venvs/triboworkflow/bin/activate
 triboworkflow -v          # triboworkflow-0.1.0.dev0
 ```
 
-If there is no Python 3.12 on the machine, `uv python install 3.12` gives one
-and `PYTHON=$(uv python find 3.12)` points the script to it. The lock was
+If there is no Python 3.12 on the machine, `$UV python install 3.12` downloads
+one (it needs internet access) and `PYTHON=$($UV python find 3.12)` points the
+script to it. The lock was
 built and tried on Linux x86_64 only: on another architecture some packages
 may have no wheel for it, and the script stops. Use route B then, and tell
 us (section 11).
@@ -135,7 +139,11 @@ compatible version, which can differ from the locked one.
 ### Afterwards
 
 - **Activate the environment inside the jobscripts** (section 6): the jobs run
-  `triboworkflow` code.
+  `triboworkflow` code. The environment must be on a filesystem that the
+  compute nodes see; if its Python comes from a module, load the same module
+  in the jobscripts before the `source …/activate` line.
+- In every new shell where you run `triboworkflow`, activate the environment
+  first (`source $HOME/venvs/triboworkflow/bin/activate`).
 - Keep the runs on the parallel filesystem of the jobs, not in your home.
 - The test suite is not needed to use the software (about 40 minutes in full:
   `pip install -e ".[dev]"` and `python -m pytest`).
@@ -158,9 +166,10 @@ that follow.
 # 1. a run folder on the parallel filesystem, with the example settings and your slabs
 mkdir -p <parallel-fs>/runs/Fe3C-Ni && cd <parallel-fs>/runs/Fe3C-Ni
 cp <clone>/examples/fe3c_ni/{config.toml,jobscript.sh,analysis.sh} .
-cp <where-your-slabs-are>/*.pwo .
+cp <slab-1-file> <slab-2-file> .
 
-# 2. edit config.toml, jobscript.sh and analysis.sh (sections 5 and 6)
+# 2. edit config.toml (slabs, species, paths, resources) and the two jobscripts
+#    (sections 5 and 6): the example holds the values of another system and machine
 
 # 3. validate: reads everything, lists what is still to fill in
 triboworkflow check
@@ -169,9 +178,10 @@ triboworkflow check
 triboworkflow start --dry-run
 
 # 5. start the orchestrator in the background on the login node
+#    (for a first run, limit `steps` first: section 8)
 triboworkflow start
 
-# 6. follow it, from any terminal
+# 6. follow it, from any terminal (in the run folder, or with -r <run folder>)
 triboworkflow status
 tail -f orchestrator.log
 ```
@@ -200,7 +210,7 @@ Relative paths in `config.toml` (slabs, jobscripts) hold from this folder.
 ### The two slabs
 
 `[[interface.slabs]]` names the two slab files. The workflow uses them as
-they are: it does not relax them or build vacuum. What it requires of them:
+they are: it does not relax them. What it requires of them:
 
 - **Format.** One of: `pwo` (a pw.x output), `pwi` (a pw.x input),
   `extxyz`, `cif`, `poscar`, `json` (pymatgen). The format comes from the
@@ -210,10 +220,9 @@ they are: it does not relax them or build vacuum. What it requires of them:
 - **A `pwo` file** gives the structure of the last run in it, only if that run
   finished with converged SCF and, for a relaxation, converged geometry; a
   relaxed slab from an earlier calculation is the typical case.
-- **Cell.** `c` perpendicular to `a` and `b`, and a right-handed cell;
-  otherwise the file is refused (a left-handed cell is accepted with `a` and
-  `b` exchanged, and `analyse match` warns). `match` sets 15 Å of vacuum
-  around the interface.
+- **Cell.** `c` perpendicular to `a` and `b`; otherwise the file is refused. A
+  left-handed cell is accepted, with `a` and `b` exchanged (and a warning from
+  `analyse match`). `match` sets 15 Å of vacuum around the interface.
 - **Labels** must be the chemical symbols: labels such as `Fe1` and `Fe2` are
   refused in this workflow.
 - **Constraints.** The constraints of the slab files are kept only as
@@ -231,7 +240,9 @@ the file (`"auto"`, section 5.9).
 
 The slabs of `examples/fe3c_ni/config.toml` (`Fe3C_2x2_010_2lyr.pwo` and
 `Ni_111_2x2.pwo`) are **not in the repository**: ask the author for them, or
-change `file`, `id` and `miller` of the two entries to point to your own.
+change `file`, `id` and `miller` of the two entries to point to your own. The
+system of the example is `Fe3C010_Ni111`; the comments of `config.toml` that
+speak of `Cu111_Al111` come from the template it was written from.
 
 ### Pseudopotentials
 
@@ -295,15 +306,15 @@ list: the one whose formula and Miller indices come first alphabetically
 |---|---|---|
 | `max_area` | 160.0 | largest area of the interface cell, Å² |
 | `interface_distance` | 2.0 | distance between the slabs in the PES calculations, Å |
-| `max_angle_tol` | 0.4 | tolerance on the angles of the lattice match |
+| `max_angle_tol` | 0.4 | tolerance on the angles of the lattice match (0.4 is 40 %) |
 | `max_length_tol` | 0.02 | tolerance on the lengths |
 | `max_area_ratio_tol` | 0.05 | tolerance on the ratio of the two areas |
 | `strain_weight_1`, `strain_weight_2` | 1, 1 | used only with `set_bm = false` |
 | `best_match` | `"area"` | the only value |
 
-If no match is found, `max_area` and the two tolerances are enlarged
-(×1.01, then ×1.02, and so on) up to a factor of 1.5, after which the step
-stops with `Matching not converged`. The values actually used are written in
+If no match is found, `max_area`, `max_length_tol` and `max_area_ratio_tol` are
+enlarged (×1.01, then ×1.02, and so on; `max_angle_tol` is not) up to a factor
+of 1.5, after which the step stops with `Matching not converged`. The values actually used are written in
 the entries and in the message of the step. A smaller `max_area` gives a
 smaller interface, with fewer atoms in every calculation.
 
@@ -350,7 +361,8 @@ shifts = [-0.75, -0.5, -0.25, 0.0, 0.25, 0.5, 1.0, 2.0, 3.0]    # Å; default: 1
 fit = "none"                      # "none" or "uber"
 ```
 
-`ppes` moves the top slab rigidly along z from the interface that `adhesion`
+`min_site` and `max_site` are the sites of lowest and of highest energy of the
+PES chosen in `[interface.adhesion]`. `ppes` moves the top slab rigidly along z from the interface that `adhesion`
 relaxed (of the `type` chosen there), one `scf` per shift; a negative shift
 brings the slabs closer. One site per run: to compute the other, change `site`
 and run again, and the two results stay side by side. `fit = "uber"`
@@ -379,18 +391,22 @@ The shear strength is found along three minimum energy paths of the
 interpolated `pes`, one from each starting string: the best straight line,
 the axis x, the axis y. The defaults are the recommended values and the step
 tells which of yours differ. Any change computes the step again. The step
-takes long even on a small interface: it needs time more than memory.
+takes long even on a small interface: it needs time more than memory. The
+`[execution.shear]` of the example gives it 30 minutes; if it runs out of time
+it fails and is not resubmitted by itself (section 10), so give it the time it
+needs.
 
 | Table | Key | Default |
 |---|---|---|
-| `[interface.shear]` | `delta` (Å, derivative along the paths) | 0.01 |
-| | `seed` (0 to 4294967295) | 0 |
-| `[interface.shear.mep]` | `npts` (≥ 6) | 101 |
-| | `extent` (in cell lengths, x and y) | `[1.5, 1.5]` |
-| | `h` (time step), `nstepmax`, `tol`, `delta` (Å) | 0.01, 99999, 1e-8, 1e-4 |
+| `[interface.shear]` | `delta` (Å, step of the derivative along the paths) | 0.01 |
+| | `seed` (0 to 4294967295; seed of the noise of the best straight line) | 0 |
+| `[interface.shear.mep]` | `npts` (points of the string, ≥ 6) | 101 |
+| | `extent` (of the starting string, in cell lengths, x and y) | `[1.5, 1.5]` |
+| | `h` (time step), `nstepmax` (most steps), `tol` (mean displacement of the string that stops it) | 0.01, 99999, 1e-8 |
+| | `delta` (Å, step of the derivative of the surface inside the method; not the `delta` above) | 1e-4 |
 
-The cell of the interface must be a square with sides along x and y; the
-step warns when it is not.
+The step is written for an interface whose cell is a square with sides along x
+and y; it warns when it is not.
 
 ### 5.8 `[namelists.CONTROL]`, `[namelists.SYSTEM]`, `[namelists.ELECTRONS]`, `[namelists.IONS]`
 
@@ -413,9 +429,10 @@ Notes:
 - `pseudo_dir` is an absolute path on the machine that runs pw.x (section 4).
 - `nstep` (CONTROL, relaxations only) and `mixing_beta` (ELECTRONS) are the
   starting values of the automatic relaunches: a calculation that ends
-  without convergence runs again at the next level of the remedies, with more
-  steps and a lower `mixing_beta`, up to level 3; then you decide. They are
-  never changed the other way. `nstep` above 250 or `mixing_beta` below 0.1
+  without convergence runs again at the next level of the remedies, up to
+  level 3; then you decide. Level 1 is your input; level 2 lowers
+  `mixing_beta` to at most 0.2 and raises `nstep` to at least 200; level 3 to
+  at most 0.1 and at least 250. They are never changed the other way. `nstep` above 250 or `mixing_beta` below 0.1
   gives a warning.
 - Only `scf` and `relax` exist. Hubbard corrections are not implemented: no
   `HUBBARD` card is written, and the keys you add go to pw.x unchecked.
@@ -431,8 +448,9 @@ Notes:
   ```
 
   `vdw_corr = "grimme-d2"` alone is enough: pw.x then uses its own coefficients.
-  The values you give are written unchanged, in the units of pw.x. Other
-  `vdw_corr` values go to pw.x as written.
+  The values you give are written unchanged, in the units of pw.x; the numbers
+  above are those of Ar, shown only for the syntax. Other `vdw_corr` values go
+  to pw.x as written.
 - **Spin.** `nspin = 2` with `starting_magnetization` per species, as in the
   example; for a non-magnetic system `nspin = 1` and no
   `starting_magnetization`.
@@ -481,8 +499,10 @@ offset = [0, 0, 0]
 
 In the interface workflow the cell of each calculation is known only after
 `match`, so the grid is computed from a density; with another mode the steps
-stop with an error on `k_points.mode`. You cannot give `4 4 1` directly
-there, but you can ask for about that grid:
+stop with an error on `k_points.mode`. `check` and the rehearsal of section 8
+do not see it: the error comes when the first step that runs calculations is
+prepared, after `match`. You cannot give `4 4 1` directly there, but you can
+ask for about that grid:
 
 - the grid is `round(|b_i| · kdens)` along each reciprocal vector `b_i`, where
   `|b_i|` includes the factor 2π (for an orthogonal cell, `2π/a_i`), centred
@@ -490,15 +510,17 @@ there, but you can ask for about that grid:
 - for example, a cell of 5 Å × 5 Å with `kdens = 3` gives `4 4 1`
   (`2π/5 · 3 = 3.8`); a cubic cell of 3.6 Å with `kdens = 6` gives
   `10 10 10`;
-- to see the grid before submitting, run `analyse match` and
-  `prepare <step>`, then read the `K_POINTS` card of
-  `systems/<system>/<step>/<label>/input.pwi`. Nothing is computed by
-  `prepare`: change `kdens` and prepare again with `--replace` if you do not
-  like it.
+- to see the grid before submitting, finish `match` (stage 1 of section 8) and
+  run `triboworkflow prepare pes_scf`: it works also when `pes_scf` is not in
+  `steps`, writes the inputs and submits nothing. `status --calcs` lists the
+  calculations by `<label>` (the name of the folder of each one; in the PES
+  steps it is the lateral position, such as `hollow_1-bridge_1`). Read the
+  `K_POINTS` card of `systems/<system>/pes_scf/<label>/input.pwi`; if you do
+  not like the grid, change `kdens` and prepare again with `--replace`.
 
 Neither mode checks that the sampling is converged: the density, or the grid,
 is your choice. `kdens = 3` in the example is a value for a quick test, not a
-converged one. `gamma_for_unshifted_1x1x1 = true` (the default) writes a
+converged one. `gamma_for_unshifted_1x1x1 = true` (a key of `[k_points]`, the default) writes a
 `1 1 1` grid with offset `0 0 0` as `K_POINTS gamma`.
 
 ### 5.11 `[qe]`
@@ -519,6 +541,9 @@ analyses that need them (adhesion, for one) stop.
 Versions other than 7.1, 7.2, 7.3 are accepted with the warning of section 2:
 write the version that your `pw.x` prints (the first line of every output,
 `Program PWSCF v.<version> starts on …`), and check the first results by eye.
+The `module load` of the jobscript must give that same `pw.x`. The comment
+`7.1 | 7.2 | 7.3` in the example lists the versions the code is written for,
+not the only ones allowed.
 
 ### 5.12 `[execution]`
 
@@ -526,7 +551,7 @@ write the version that your `pw.x` prints (the first line of every output,
 [execution]
 scheduler = "slurm"
 jobscript = "jobscript.sh"
-run_command = "mpirun -np 4 pw.x -nk 2"
+run_command = "mpirun -np 4 --map-by socket:PE=8 --rank-by core pw.x -nk 2"
 pp_command = "mpirun -np 4 pp.x"
 groups = 1
 polling_interval = 600
@@ -539,13 +564,17 @@ job_report_wait = 1200
 |---|---|
 | `scheduler` | `slurm`, `pbs`, `torque`, `lsf`, `sge`, `htcondor` or `condor` |
 | `jobscript` | resources and environment of every job (section 6) |
-| `run_command` | pw.x command **up to the input file**, run inside the job. The program does not compare it with the resources of the jobscript |
+| `run_command` | pw.x command **up to the input file**, run inside the job, with the launcher your site wants (`mpirun`, `srun`, …). This is the only place that launches pw.x. The program does not compare it with the resources of the jobscript |
 | `pp_command` | pp.x command up to the input file; required by `charge` |
-| `groups` | jobs (workers) per group of every step that has none in its own section: the calculations of a group are spread over them; never more jobs than calculations. `--groups M` on the command line overrides it for every step; when a step that runs calculations has no value anywhere, a command in a terminal asks, and elsewhere stops with an error |
+| `groups` | jobs (workers) per group of every step that has none in its own section: the calculations of a group are spread over them; never more jobs than calculations. Despite its name it is a number of jobs: `groups = 8` submits 8 jobs. `--groups M` on the command line overrides it for every step; when a step that runs calculations has no value anywhere, a command in a terminal asks, and elsewhere stops with an error |
 | `polling_interval` | seconds between two checks of the jobs; a finished job is noticed up to this much later |
 | `max_seconds_margin` | seconds kept free at the end of the walltime (default 600); below the walltime of every step that runs calculations |
 | `job_report_wait` | seconds a submitted job may stay unknown to the scheduler (default 3600) |
 | `max_jobs` | most jobs of this run in the scheduler at once, for queues that limit the jobs of a user; the others are submitted later. Default: no limit |
+
+In the example, `--map-by socket:PE=8 --rank-by core` (Open MPI) gives each of
+the four MPI tasks eight cores, as `--cpus-per-task=8`, and `-nk 2` splits the
+tasks into two pools.
 
 ### 5.13 `[execution.<step>]`
 
@@ -569,8 +598,11 @@ walltime = "00:30:00"
 | `groups` | jobs per group; only for the steps that run calculations (an error in `match`, `plotpes`, `plotpes_scf`, `shear`, which run in one job) |
 | `submit_options` | options given as they are to the submission command, after the program's own, e.g. a QoS. They win over the `#SBATCH` lines that set the same thing, but cannot remove a line. `--time`, `-t` and `--time-min` are not allowed: the time limit is `walltime` |
 
-Jobs are named `<step>_<name>`, where `<name>` is the `--job-name` of the
-jobscript. A queue with a shorter limit than the walltime refuses the job:
+Jobs are named `<step>_<job-name>`, where `<job-name>` is the `--job-name` of
+the jobscript. Steps that are ready together run together, so their jobs add
+up (in the example, `pes` and `pes_scf` ask for 8 and 4 whole nodes at once):
+`max_jobs` in `[execution]` limits the jobs in the scheduler. A queue with a
+shorter limit than the walltime refuses the job:
 write a walltime that fits and run `clear-refusal` (section 10).
 
 ### 5.14 `[execution.analysis]`
@@ -588,7 +620,9 @@ jobscript = "analysis.sh"                       # relative to the run folder
 `plotpes` needs memory that grows with the square of the number of points of
 the PES, from a few MiB to tens of GiB for a large interface: put the memory in
 `analysis.sh` (or `submit_options`) and check [interface.md](interface.md#cost).
-The walltime of each analysis is the one of its own `[execution.<step>]`.
+The walltime of each analysis is the one of its own `[execution.<step>]`. The
+`submit_options` of this table go over the lines of the jobscript, and those
+of the section of each step go over these.
 
 ### 5.15 `[mlip]`
 
@@ -602,7 +636,7 @@ Optional; read and checked, but **no step uses it yet**. Leave it out.
 | `pes` | `[execution.pes]` | `[namelists.*]`, `[[atomic_species]]`, `[k_points]` with `kdens`, `[qe]`, `[execution]` |
 | `pes_scf` | `[interface.pes_scf]`, `[execution.pes_scf]` | the same |
 | `plotpes`, `plotpes_scf` | `[execution.plotpes]`, `[execution.plotpes_scf]` | `pes` or `pes_scf` done |
-| `shear` | `[interface.shear]`, `[execution.shear]` | `pes` and `plotpes` done |
+| `shear` | `[interface.shear]`, `[interface.shear.mep]`, `[execution.shear]` | `pes` and `plotpes` done |
 | `adhesion` | `[interface.adhesion]`, `[execution.adhesion]` | the PES it chooses; as `pes` |
 | `ppes` | `[interface.ppes]`, `[execution.ppes]` | `adhesion` done; as `pes` |
 | `charge` | `[interface.charge]`, `[execution.charge]`, `pp_command` | `adhesion` done; as `pes` |
@@ -624,31 +658,38 @@ So the jobscript has:
 and must **not** have a line that runs pw.x or the worker, nor a time limit
 you want to keep: the walltime of the step replaces `--time` (`check` warns
 that the `--time` line of the jobscript is overridden; that warning is
-expected with the example). The job name comes from `--job-name` (the step
-name is put before it).
+expected with the example). pw.x is launched by the worker, inside the job,
+with the `run_command` of `[execution]` (section 5.12). The job name comes
+from `--job-name` (the step name is put before it).
 
 Line by line, for `jobscript.sh` of the example:
 
 | Line | Meaning |
 |---|---|
 | `--nodes=1`, `--ntasks-per-node=4`, `--cpus-per-task=8` | one node, four MPI tasks of eight cores. Must agree with `run_command` (`-np 4`), with `OMP_NUM_THREADS=8`, and with the pools of pw.x (`-nk 2`) |
-| `--exclusive`, `--gres=gpu:4` | the whole node, four GPUs |
-| `-A <…>`, `-p <…>` | account and partition: yours |
-| `--job-name=<…>` | base name of the jobs |
+| `--exclusive`, `--gres=gpu:4` | the whole node, four GPUs: the partition of the example has GPU nodes and its QE module is a GPU build. Without GPUs, remove the `--gres` lines and load your own QE |
+| `-A <nome_progetto>`, `-p …` | account (the placeholder is Italian for *project name*) and partition: yours. The comments of the two files are in Italian too |
+| `--job-name=<nome_job>` | base name of the jobs |
 | `--output`, `--error` with `%j` | one log per job, in the job folder |
 | `export OMP_NUM_THREADS=8`, `OMP_PLACES`, `OMP_PROC_BIND` | OpenMP threads of the MPI tasks |
 | `module purge`, `module load …` | the environment that gives `pw.x` and `pp.x` |
-| `source …/bin/activate` | the environment of `triboworkflow`: required |
+| `source …/bin/activate` | the environment of `triboworkflow`: required. If its Python comes from a module, load that module before it (after `module purge`). `analysis.sh` has `path/to/your/virtualenv/…`, without the leading `/`: write the absolute path |
 
-`analysis.sh` asks for less: one GPU instead of four, no `--exclusive`, a
-debug QoS (the line can be commented out) and thirty minutes, because the
-analyses run Python only. Memory for `plotpes` goes here.
+`analysis.sh` asks for less where it matters: one GPU instead of four (the
+partition of the example asks for a GPU on every job), no `--exclusive`, a
+debug QoS and thirty minutes (the walltime of each step replaces them), and no
+module of QE, because the analyses run Python only; nodes, tasks and CPUs are
+the same. Memory for `plotpes` goes here.
 
 The example files carry the values of the machine where they were written:
-account, partition, QoS, modules, the `pseudo_dir` of `config.toml` and the
-path of the virtual environment are specific to it. **Replace them with yours.**
-`triboworkflow check` lists the `<…>` placeholders left in the settings and in
-the jobscripts, with the line of each. Nothing compares `run_command` with the
+account, partition, QoS (also in the `submit_options` of some
+`[execution.<step>]` tables of `config.toml`), modules, the `pseudo_dir` and
+the path of the virtual environment are specific to it. **Replace them with
+yours.** `triboworkflow check` lists the `<…>` placeholders left in the
+settings and in the jobscripts, with the line of each, but it cannot tell the
+values of the other machine from yours: the partition, the QoS, the modules,
+`pseudo_dir` and the `source` path are not placeholders, so go through them by
+hand. Nothing compares `run_command` with the
 resources: if `-np` and `--ntasks-per-node` disagree, the job runs badly and
 you find out from the output.
 
@@ -675,7 +716,7 @@ done, 1 error (`Error: …`), 2 error of use.
 | `submit <step> [--groups M]` | login node | writes a group of jobs and submits it; run again, it follows the step and may relaunch what crashed. For the four analysis steps it submits the job of the analysis |
 | `start [--groups M] [--dry-run]` | login node | starts the orchestrator in the background and returns; `--dry-run` works anywhere and submits nothing |
 | `stop [--wait S]` | where it runs | stops the orchestrator at the end of its pass; **the jobs go on**, and a later `start` finds them |
-| `relaunch --step S [--calc L …] [--level N] [--from-scratch] [--redo]` | login node | relaunches by hand calculations that need it (section 10) |
+| `relaunch --step STEP [--calc LABEL …] [--level N] [--from-scratch] [--redo]` | login node | relaunches by hand the calculations that need it, or with `--redo` a completed one; `--level N` (1 to 3) chooses the level of the remedies (section 10); `--from-scratch` starts again without `OUT/` |
 | `retry <step>` | anywhere | starts a failed step again |
 | `clear-refusal <group>` | anywhere | lets a refused submission be submitted again |
 | `resolve-submission <group> --job-id ID` or `--no-job` | anywhere | settles a submission whose answer was lost |
@@ -692,15 +733,19 @@ triboworkflow submit pes          # run again after the jobs end: it relaunches 
 triboworkflow analyse pes
 ```
 
-Only one command that changes the run can run at a time (`run.lock`); a
-second one stops and names the holder. `check`, `status` and `stop` are always
-allowed. Reference: [cli.md](cli.md).
+Only one command that changes the run can run at a time (`run.lock`), and the
+orchestrator in the background holds it for its whole life: while it runs,
+`prepare`, `submit`, `analyse`, `relaunch`, `retry`, `clear-refusal`,
+`resolve-submission` and `release-claim` stop at once and name the holder.
+`stop` it first (the jobs go on), do what you need, then `start`. `check`,
+`status` and `stop` are always allowed. Reference: [cli.md](cli.md).
 
 ## 8. Running the complete cycle
 
 1. **Fill in the files** (sections 4 to 6). Run `triboworkflow check` until it
-   prints no placeholder. Expected warnings: the `--time` of the jobscripts
-   (overridden by the walltimes of the steps).
+   prints no placeholder, and go through by hand what it cannot judge (section
+   6). Expected warnings: the `--time` of the jobscripts (overridden by the
+   walltimes of the steps).
 2. **A first run in two stages.** Before the whole chain, set
    `steps = ["match"]` and start: it tests the installation, `analysis.sh` and
    the queue on one short job, and gives the number of lateral positions, hence
@@ -711,7 +756,12 @@ allowed. Reference: [cli.md](cli.md).
    setting (cutoffs, `kdens`, …) as in the real run, and only extend `steps`
    afterwards: what is already done and current is reused, not repeated.
    Walltimes and `groups` can differ, since they do not change the
-   calculations.
+   calculations. There is no setting to run only some of the lateral
+   positions: `pes_scf` computes every one that `match` finds, and
+   `triboworkflow prepare pes_scf` after the first stage prints how many
+   (`N calculations prepared`) without submitting anything. To end a trial
+   early, `stop` and `scancel` the jobs (`squeue -u $USER`); their
+   calculations then show as needing you (section 10).
 3. **Rehearsal.** `triboworkflow start --dry-run` copies the run to a
    temporary folder, runs the first pass there without a scheduler, and prints
    what would be submitted; it is allowed only while the run has no `jobs/`
@@ -726,7 +776,7 @@ allowed. Reference: [cli.md](cli.md).
    analyses the results; starts the steps that do not depend on each other
    together. A failure blocks only what depends on it.
 5. **What you see.** The first pass takes minutes before any job is in the
-   queue. Jobs are named `<step>_<name>`. A job that ends is registered at
+   queue. Jobs are named `<step>_<job-name>`. A job that ends is registered at
    the next check, so up to `polling_interval` later.
 6. **Follow it.**
 
@@ -739,8 +789,12 @@ allowed. Reference: [cli.md](cli.md).
 
 7. **Stop and resume.** `triboworkflow stop` ends the automation; `start`
    goes on, recovers the jobs and the attempts, and never duplicates a
-   submission. If the orchestrator disappears (`status` says `pid … no longer
-   runs`), nothing is lost: look at the end of `orchestrator.log`, then
+   submission. Closing the terminal or losing the SSH connection stops neither
+   the orchestrator nor the jobs (but see point 8): log in again, go to `$RUN`,
+   activate the environment and read `status`. `stop` must run where the
+   orchestrator runs: a command refused for the lock names its host, so use
+   that login node. If the orchestrator disappears (`status` says `pid … no
+   longer runs`), nothing is lost: look at the end of `orchestrator.log`, then
    `start`.
 8. **Login node limits.** Each pass of the orchestrator runs in a process of
    its own, so a CPU-time limit per process applies to one pass, not to the
@@ -762,12 +816,13 @@ Everything is under `$RUN/systems/<system>/`, where `<system>` is `<id1>_<id2>`.
 with the provenance of each; the files below are written next to the calculations.
 `<name>` is the name of the interface: made of the formulas and Miller indices
 of the slabs (`Cu111-Al111`), or of the `name` of the two slabs if you gave them.
+`<label>` is the folder of one calculation, as `status --calcs` lists it.
 
 | Step | Files |
 |---|---|
 | `match` | `match/interface.extxyz`, `match/interface.json`: the interface with vacuum |
-| `pes`, `pes_scf` | `pes/<point>/`, `pes_scf/<point>/`: one folder per calculation with `input.pwi`, `output.pwo`, `structure_out.extxyz`, `trajectory.extxyz`, `record.json` |
-| `plotpes`, `plotpes_scf` | `plotpes/pes_<name>.png` and `.pdf`: the PES in J/m² for one column of an article; `pes_<name>_points.png`: the same with a dot on every position given to the interpolation |
+| `pes`, `pes_scf` | `pes/<label>/`, `pes_scf/<label>/`: one folder per calculation with `input.pwi`, `output.pwo`, `structure_out.extxyz`, `trajectory.extxyz`, `record.json` |
+| `plotpes`, `plotpes_scf` | in `plotpes/` and `plotpes_scf/`: `pes_<name>.png` and `.pdf`, the PES in J/m² for one column of an article; `pes_<name>_points.png`: the same with a dot on every position given to the interpolation |
 | `shear` | `shear/shear.output`: parameters, shear strength, `nstep` and `tol` of each path, and the profile along each path; `mep_<name>.png/.pdf`: the map with the three paths; `mep_profile_<name>.png/.pdf`: energy and shear stress along the paths |
 | `adhesion` | `adhesion/adhesion_<type>.output`: energies of the four calculations and, for each site, adhesion energy, work of separation and distance between the slabs |
 | `ppes` | `ppes/ppes_<type>_<site>.output` and `ppes_<type>_<site>_<name>.png/.pdf` |
@@ -778,42 +833,53 @@ analysis that wrote it (`triboworkflow analysis sha256:…`); a step is done onl
 when its files have the stamp of the saved results. Per-step detail:
 [interface.md](interface.md).
 
-**Copy the results back** without the pw.x scratch directories:
+**Copy the results back**: the whole run folder, without the pw.x scratch
+directories (`OUT/`, the `outdir` of each calculation):
 
 ```bash
 rsync -a --exclude OUT/ <cluster>:<path-of-the-run>/ ./Fe3C-Ni/
 ```
 
-(`charge` also leaves large files: `density.filplot` and the cube.) A read-only
-report on a copied run says, topic by topic, whether the files agree with what
-the program promises:
+`charge` also leaves large files: a `density.filplot` in each of its
+calculations, and the cube. Add `--exclude density.filplot` if you only want
+the results.
+
+A read-only report on a copied run says, topic by topic, whether the files
+agree with what the program promises. It reads the accounting of the scheduler,
+so write that into the run before the copy:
 
 ```bash
 # on the cluster, after the jobs are over (ids are in jobs/*/submitted.json, "job_ids"):
-sacct -P -j <id1>,<id2>,… -o JobID,JobName,State,ExitCode,Elapsed,Timelimit,ReqMem,MaxRSS,NodeList > sacct.txt
-# where the package is installed:
-python tests/hpc/interface_check.py report ./Fe3C-Ni --sacct sacct.txt
+sacct -P -j <id1>,<id2>,… -o JobID,JobName,State,ExitCode,Elapsed,Timelimit,ReqMem,MaxRSS,NodeList > <path-of-the-run>/sacct.txt
+# after the rsync, from the clone, with the environment of section 2 active:
+python tests/hpc/interface_check.py report ./Fe3C-Ni --sacct ./Fe3C-Ni/sacct.txt
 ```
 
 See [run_report.md](run_report.md).
 
 ## 10. When something goes wrong
 
-`status` says what is wrong and which command to use. The usual cases:
+`status` says what is wrong and which command to use. The commands that change
+the run (`prepare`, `submit`, `relaunch`, `retry`, `clear-refusal`, …) are
+refused while the orchestrator runs: `stop` it first and `start` it again
+afterwards (section 7). Walltimes, `groups`, `submit_options`, `run_command`,
+`pp_command` and the jobscripts do not change the calculations; the settings
+of the physics do (end of this section). The usual cases:
 
 | What you see | Cause and action |
 |---|---|
 | `check` lists `<…>` placeholders | files not filled in: edit them and run `check` again |
 | `Command 'sbatch' not found` | `submit`, `start` and `relaunch` run on the login node of the scheduler; elsewhere they refuse and write nothing |
 | `the run is in use by …` | another command, or the orchestrator, holds `run.lock`: wait, or `stop` |
-| a submission is `refused` (wrong partition or QoS, walltime above the limit of the queue) | fix `jobs/<group>/jobscript.sh` (keep its last line) and the jobscript of the run, or the `walltime` of the step; then `clear-refusal <group>` |
+| a submission is `refused` (wrong partition or QoS, walltime above the limit of the queue) | fix `jobs/<group>/jobscript.sh` (keep its last line) and the jobscript of the run, or the `walltime` of the step; `status` names the group; then `clear-refusal <group>` and `start` |
 | `sbatch` timed out, outcome unknown | look for the job (`squeue -u $USER`), then `resolve-submission <group> --job-id ID` or `--no-job` |
 | a calculation `needs the user` (pw.x error, `OUT_OF_MEMORY`, `CANCELLED`, too many relaunches) | read `systems/<system>/<step>/<label>/output.pwo` and `attempts/<n>/`; fix; `stop --wait 60`, `relaunch --step <step> --calc <label>`, `start` |
-| a calculation did not converge | automatic: it runs again at the next level of the remedies (more `nstep`, lower `mixing_beta`), up to level 3; after that it needs you: read its output, then either `relaunch --step <step> --calc <label> --level N` or change the settings and `prepare <step> --replace` |
+| a calculation did not converge | automatic: it runs again at the next level of the remedies (more `nstep`, lower `mixing_beta`), up to level 3; after that it needs you: read its output, `stop --wait 60`, then either `relaunch --step <step> --calc <label> --level N` (N from 1 to 3) or change the settings and `prepare <step> --replace`, and `start` |
 | `charge`: «charge density failed: pp.x stopped…» | fix `pp_command`, then `relaunch --step charge` |
-| `plotpes`, `shear` or `match` failed (job out of memory or out of time) | never resubmitted automatically: give the jobscript more memory, or the step more time, then `triboworkflow retry <step>` |
+| `match`, `plotpes`, `plotpes_scf` or `shear` failed (job out of memory or out of time) | never resubmitted automatically: give the jobscript more memory, or the step more time, then `triboworkflow retry <step>` |
 | `settings changed since the preparation: …` | you changed `config.toml` after `prepare`: restore it and `retry <step>`, or `prepare <step> --replace` |
 | a calculation `manual: no progress` | its job was cancelled before it started: `relaunch --step <step> --calc <label>`. Never delete the folder of a calculation |
+| an empty claim (a worker stopped right after taking a calculation) | once its job is over: `release-claim <step>/<label> --worker-over`, then `relaunch --step <step> --calc <label>` |
 | the orchestrator is gone | `start` again; look at the end of `orchestrator.log` |
 | `run.lock` of another host | a job killed on a compute node left it: check with `sacct -j <id>` that it is over, then remove `run.lock` by hand |
 | relative `pseudo_dir` warning | pw.x runs inside each calculation's folder: use an absolute path |
@@ -833,11 +899,13 @@ When something does not work, or when the run is over:
   and anything you had to change to install;
 - the QE module and version, and the `module list` of the jobscript;
 - the output of `triboworkflow check`;
-- `cli.log` and `orchestrator.log` of the run;
+- `cli.log` and `orchestrator.log` of the run, and the logs of the jobs (the
+  files named by `--output` and `--error` in the jobscript, in `jobs/<group>/`);
 - for each calculation that failed: `record.json` and `output.pwo` of its folder
   (`systems/<system>/<step>/<label>/`);
 - the report of section 9, or at least `triboworkflow status --calcs`;
-- what you changed from the example files.
+- your `config.toml` and jobscripts, and what you changed from the example
+  files.
 
 ## 12. Appendices
 
@@ -872,6 +940,17 @@ When something does not work, or when the run is over:
   once the cell is known.
 - **Group, worker**: a group is the set of jobs submitted at once for a step;
   each job runs a worker that takes the calculations of the group one at a time.
+  `groups` in the settings is the number of jobs of a group.
 - **Attempt, level**: each run of a calculation is an attempt; the remedies
   after a failure to converge are applied by levels (1 to 3).
 - **Claim**: the mark a worker leaves on the calculation it is running.
+- **Label**: the name of the folder of a calculation in its step
+  (`systems/<system>/<step>/<label>/`), as `status --calcs` lists it; the id of
+  a calculation is `<step>/<label>`.
+- **Entry**: the results of one step, as saved in `system.json`.
+- **Pass**: one round of the orchestrator, every `polling_interval`.
+- **Files of a run**: `record.json`, in the folder of each calculation, is its
+  record (what was prepared, its state, its attempts); `OUT/` is the `outdir`
+  of pw.x, the scratch; `cli.log` logs the commands that changed the run;
+  `orchestrator.log` has a line per pass; `run.lock` exists while a command or
+  the orchestrator changes the run.
