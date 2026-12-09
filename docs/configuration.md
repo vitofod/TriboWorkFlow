@@ -287,7 +287,7 @@ The types of model are in `triboworkflow/engines/mlip/registry.py`:
 | `type` | Package | Loader in ASE | The path reaches it as | Set by the workflow | Required in `kwargs` with ASE | Backends |
 |---|---|---|---|---|---|---|
 | `DP` | `deepmd-kit` | `deepmd.calculator.DP` | first argument | — | — | `ase`, `lammps` |
-| `MACE` | `mace-torch` | `mace.calculators.MACECalculator` | `model_path` | `device = "cuda"` | `default_dtype` | `ase`, `lammps` |
+| `MACE` | `mace-torch` | `mace.calculators.MACECalculator` | `model_path` | `device = "cuda"` | `default_dtype` | `ase`, `lammps`, `torchsim` |
 | `MACE_MP` | `mace-torch` | `mace.calculators.mace_mp` | `model` | `device = "cuda"` | `default_dtype` | `ase` |
 
 ```toml
@@ -320,9 +320,16 @@ maxsteps = 500                     # Default.
   checks it; the table alone cannot, since the backend is not known when the
   file is read. With `lammps` the precision is that of the model file, and
   `kwargs` is not used.
+- **`torchsim`** (calculations in batches on one GPU,
+  [mlip_torchsim.md](mlip_torchsim.md)) is available for `MACE` only. It
+  loads the model as `torch_sim.models.mace.MaceModel` with the same
+  `kwargs`. `default_dtype` is required, and reaches the model as `dtype`.
+  `kwargs` cannot contain `model`, `dtype`, `compute_forces` or
+  `compute_stress`, which the workflow sets.
 - **A new type** is added with `register_model_type` of the registry, which
   also makes it valid in this table. The registry only describes the call of
-  the ASE loader (`ase_calculator_call`: name of the function, arguments) and
+  the ASE loader (`ase_calculator_call`: name of the function, arguments), and
+  of the TorchSim model for the types that have one (`torchsim_model_call`), and
   imports no MLIP library (`torch`, `mace`, `deepmd`), which live in a
   separate environment.
 

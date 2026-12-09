@@ -10,7 +10,9 @@ never imports ``triboworkflow``. The workflow starts it in the directory of a ca
 
     <python of the MLIP environment> ase_run.py job.json
 
-and reads ``result.json`` when it ends. Calculations run on GPU only: before the model is
+and reads ``result.json`` when it ends. The executor of batches, ``torchsim_run.py``, runs the
+calculations of a batch with ``run_job`` of this file and a calculator of its own. Calculations
+run on GPU only: before the model is
 loaded the executor checks that ``torch`` sees CUDA, and fails with a clear error if it does
 not (DeePMD would otherwise fall back to the CPU without a warning).
 
@@ -240,13 +242,24 @@ def version_of(package):
         return None
 
 
-def run_job(job_path):
+def run_job(job_path, calculator=None, started=None, device=None):
     """Run the calculation of a job.
 
     Parameters
     ----------
     job_path : str or pathlib.Path
         The ``job.json``; the other files are in its directory.
+    calculator : ase.calculators.calculator.Calculator, optional
+        Calculator of the atoms. By default the one that ``job['model']`` describes; the
+        executor of batches (``torchsim_run.py``) gives its own, and its jobs have no
+        ``model``.
+    started : float, optional
+        ``time.monotonic()`` from which ``max_seconds`` and ``elapsed`` count; by default the
+        call of this function. The executor of batches gives the start of its process, so
+        that ``max_seconds`` includes the loading of the model, as here.
+    device : dict, optional
+        What ``check_cuda`` returned, when the caller has already checked CUDA; by default
+        CUDA is checked here.
 
     Returns
     -------
@@ -259,7 +272,7 @@ def run_job(job_path):
         Whatever the reading of the job, the check of CUDA, the loading of the model or the
         calculation raises.
     """
-    started = time.monotonic()
+    started = time.monotonic() if started is None else started
     job_path = Path(job_path)
     directory = job_path.resolve().parent
     job = json.loads(job_path.read_text(encoding='utf-8'))
@@ -267,9 +280,9 @@ def run_job(job_path):
     if calculation not in ('scf', 'relax'):
         raise ValueError(f'calculation {calculation!r}: only "scf" and "relax"')
     deadline = math.inf if job['max_seconds'] is None else started + job['max_seconds']
-    device = check_cuda()
+    device = check_cuda() if device is None else device
     atoms = read(directory / STRUCTURE_FILE, format='extxyz')
-    atoms.calc = load_calculator(job['model'])
+    atoms.calc = load_calculator(job['model']) if calculator is None else calculator
     last_structure = directory / LAST_STRUCTURE_FILE
 
     def on_step():
