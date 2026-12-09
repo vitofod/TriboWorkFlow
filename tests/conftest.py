@@ -10,6 +10,7 @@ import os
 os.environ.update({'OPENBLAS_NUM_THREADS': '1', 'OMP_NUM_THREADS': '1'})
 
 import re  # noqa: E402
+from dataclasses import replace  # noqa: E402
 from importlib import metadata  # noqa: E402
 from pathlib import Path  # noqa: E402
 
@@ -40,6 +41,21 @@ def mlip_types_restored():
     yield
     MODEL_TYPES.clear()
     MODEL_TYPES.update(saved)
+
+
+@pytest.fixture
+def write_magnetizations():
+    """Set QE output moments in completed synthetic records, leaving other results intact."""
+    from triboworkflow.core.store import read_record, write_record
+
+    def write(sdir, pairs):
+        for calc_id, (total, absolute) in pairs.items():
+            record = read_record(sdir, calc_id)
+            output = {**record.results['output'],
+                      'total_magnetization': total, 'absolute_magnetization': absolute}
+            write_record(sdir, replace(record, results={**record.results, 'output': output}))
+
+    return write
 
 
 @pytest.fixture

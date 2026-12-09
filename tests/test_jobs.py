@@ -27,7 +27,7 @@ from triboworkflow.execution.jobs import (ANALYSIS_FILE, JOBSCRIPT_FILE, MANIFES
                                           Manifest, analysis_jobscript_path, analysis_line,
                                           group_step, group_walltime, is_analysis, job_name,
                                           jobscript_name, jobscript_path,
-                                          jobscript_placeholders, jobscript_time,
+                                          jobscript_placeholders, jobscript_qos, jobscript_time,
                                           jobscript_time_min, most_jobs, read_analysis,
                                           read_manifest, slurm_seconds, submit_jobs,
                                           surely_not_created, walltime_notes, worker_line,
@@ -219,6 +219,16 @@ def test_jobscript_time_min(tmp_path, lines, found):
     assert jobscript_time_min(path) is found
 
 
+@pytest.mark.parametrize('directive', ['--qos=debug', '--qos debug', '-q debug', '-qdebug'])
+def test_qos_of_a_slurm_jobscript(tmp_path, directive):
+    path = tmp_path / 'job.sh'
+    path.write_text(f'#!/bin/bash\n#SBATCH --qos=old\n#SBATCH {directive}\n'
+                    '##SBATCH --qos=comment\nmodule load qe\n#SBATCH --qos=after_commands\n')
+    assert jobscript_qos(path) == 'debug'
+    path.write_text('#!/bin/bash\n##SBATCH --qos=comment\n')
+    assert jobscript_qos(path) is None
+
+
 def test_walltime_notes_warn_of_a_time_min_in_a_jobscript(tmp_path):
     paths = jobscripts(tmp_path, '#SBATCH --time-min=00:10:00', '#SBATCH --time=UNLIMITED\n'
                        '#SBATCH --time-min=00:10:00')
@@ -338,10 +348,10 @@ def test_launch():
     (('sys', 'pes_scf/aa', 2, 'remedy', 2), 'values is empty at level 2'),
     (('sys', 'pes_scf/aa', 2, 'remedy', 2, LEVEL_2), 'initial_values is empty at level 2'),
     (('sys', 'pes_scf/aa', 2, 'unchanged', 3, {}, INITIAL), 'values is empty at level 3'),
-    (('sys', 'pes_scf/aa', 2, 'manual', 1, {'nstep': 200}), "at level 1 the input runs as "
-                                                            "prepared, values = {'nstep': 200}"),
-    (('sys', 'pes_scf/aa', 2, 'unchanged', 1, {}, INITIAL), 'at level 1 the input runs as '
-                                                            'prepared, initial_values'),
+    (('sys', 'pes_scf/aa', 2, 'manual', 1, {'nstep': 200}),
+     "after a stop at the time limit, with initial_values: values = {'nstep': 200}"),
+    (('sys', 'pes_scf/aa', 2, 'unchanged', 1, {}, INITIAL),
+     'after a stop at the time limit, with initial_values: initial_values = '),
     (('sys', 'pes_scf/aa', 2, 'remedy', 2, [('nstep', 200)]), 'values must be a JSON object'),
     (('sys', 'pes_scf/aa', 2, 'remedy', 2, {1: 200}), 'values: key 1 is not a string'),
     (('sys', 'pes_scf/aa', 2, 'remedy', 2, LEVEL_2, None), 'initial_values must be a JSON '

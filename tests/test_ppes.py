@@ -1393,6 +1393,22 @@ def test_ppes_output_and_figure(ppes_copy):
     assert png.read_bytes()[:8] == b'\x89PNG\r\n\x1a\n' and pdf.read_bytes()[:5] == b'%PDF-'
 
 
+def test_ppes_lists_magnetizations_without_comparing_the_shifts(
+        adhered_copy, caplog, write_magnetizations):
+    calc_ids = finish_ppes(adhered_copy)
+    sdir = system_dir(adhered_copy, SYSTEM)
+    write_magnetizations(sdir, {calc_ids[0]: (-4, 6), calc_ids[-1]: (12, 14)})
+    step = ppes.PpesStep()
+    step.analyse(adhered_copy, SYSTEM, calc_ids)
+    assert step.done(adhered_copy, SYSTEM)
+    output = ppes.output_path(sdir, 'regular', 'min_site').read_text()
+    for calc_id, total, absolute in [(calc_ids[0], '-4.00', '6.00'),
+                                     (calc_ids[-1], '12.00', '14.00')]:
+        label = calc_id.split('/', 1)[1]
+        assert ['#', label, total, absolute] in [line.split() for line in output.splitlines()]
+    assert '# Warning:' not in output and 'magnetizations' not in caplog.text
+
+
 def drawn_figure(monkeypatch):
     """What ``draw_ppes`` gives to the figure: abscissa, energies and label of the ordinate."""
     drawn, real = {}, ppes.ppes_figure

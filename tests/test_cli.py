@@ -95,12 +95,13 @@ def test_check_example(tmp_path, capsys):
     assert main(['check', '-r', str(run_dir)]) == 0
     out = capsys.readouterr().out
     assert SYSTEM in out and 'Steps: ' + ', '.join(steps) in out
-    assert 'groups: 10' in out and 'Placeholders: none' in out
+    assert 'default groups (of the steps without their own): 10' in out
+    assert 'Placeholders: none' in out
 
 
 def test_check_without_groups(tmp_path, capsys):
     assert main(['check', '-r', str(write_run(tmp_path, groups=None))]) == 0
-    assert 'groups: not set' in capsys.readouterr().out
+    assert 'default groups (of the steps without their own): not set' in capsys.readouterr().out
 
 
 def test_check_prints_the_walltime_of_each_step(tmp_path, capsys):
@@ -155,6 +156,21 @@ def test_check_invalid_settings(tmp_path, capsys):
     config.write_text(config.read_text().replace('steps = ["match", "pes"]', ''))
     assert main(['check', '-r', str(run_dir)]) == 1
     assert 'interface.steps' in capsys.readouterr().err
+
+
+def test_check_warns_only_about_missing_upf_files(tmp_path, capsys):
+    run_dir = write_run(tmp_path)
+    pseudo = tmp_path / 'pseudos'
+    pseudo.mkdir()
+    (pseudo / 'Cu.UPF').touch()
+    config = run_dir / 'config.toml'
+    config.write_text(config.read_text().replace('/path/to/pseudo', pseudo.as_posix()))
+    assert cli(run_dir, 'check') == 0
+    warning = capsys.readouterr().err
+    assert 'Al.UPF not found there' in warning and 'Cu.UPF' not in warning
+    (pseudo / 'Al.UPF').touch()
+    assert cli(run_dir, 'check') == 0
+    assert 'not found there' not in capsys.readouterr().err
 
 
 def test_run_option_from_another_directory(tmp_path, monkeypatch, capsys):
@@ -215,7 +231,8 @@ def test_status_calcs_gives_the_state_of_the_calculations_not_started(
     assert main(['status', '--calcs', '-r', str(run_dir)]) == 0
     assert files(run_dir) == before and not fake_scheduler_bin.exists()
     states = calc_states(capsys.readouterr().out)
-    assert states == {'pes/c0': f'pending (groups: {SYSTEM}.pes.1)', 'pes/c1': 'completed'}
+    assert states == {'pes/c0': f'pending (groups: {SYSTEM}.pes.1)',
+                      'pes/c1': 'completed; job 900 (not in the registry of the run)'}
 
 
 def test_status_shows_when_the_state_was_saved(tmp_path, fake_steps, fake_slurm, capsys):
@@ -228,6 +245,26 @@ def test_status_shows_when_the_state_was_saved(tmp_path, fake_steps, fake_slurm,
     out = capsys.readouterr().out
     assert f'state saved {saved}' in out and f'last query {checked}' in out
     assert f'{orch.entry(SYSTEM, "pes")["updated"]}' in out
+
+
+def test_status_calcs_names_the_group_job_and_saved_job_state(
+        tmp_path, fake_steps, fake_slurm, fake_scheduler_bin, capsys):
+    run_dir = write_run(tmp_path)
+    orch = first_pass(run_dir)
+    group = f'{SYSTEM}.pes.1'
+    job_id = orch.manager.group_jobs(group)[0]
+    complete(run_dir, 'pes/c1', job_id=job_id)
+    fake_slurm.states[job_id] = 'COMPLETED'
+    orch.manager.poll()
+    (layout.calc_dir(run_dir, SYSTEM, 'pes/c1') / layout.CLAIM_FILE).unlink()
+    capsys.readouterr()
+
+    before = files(run_dir)
+    fake_slurm.states[job_id] = 'FAILED'  # status reads the saved state
+    assert cli(run_dir, 'status', '--calcs') == 0
+    states = calc_states(capsys.readouterr().out)
+    assert states['pes/c1'] == f'completed; group {group}, job {job_id} COMPLETED'
+    assert files(run_dir) == before and not fake_scheduler_bin.exists()
 
 
 def test_status_lists_the_calculations_that_need_the_user(tmp_path, fake_steps, fake_slurm,
@@ -410,6 +447,21 @@ def test_start_warns_about_a_step_without_walltime(tmp_path, fake_steps, fake_sc
     assert 'no walltime in [execution.<step>] for pes: their jobs get 24:00:00' in captured.err
     # The jobs of the step get it from the submission command, with their name.
     assert f'sbatch --time=24:00:00 --job-name=pes_{SYSTEM} ' in captured.out
+
+
+@pytest.mark.parametrize('command', [('check',), ('start', '--dry-run')])
+def test_check_and_start_warn_of_inherited_jobscript_qos(
+        command, tmp_path, fake_steps, fake_scheduler_bin, capsys):
+    run_dir = write_run(tmp_path)
+    config = run_dir / 'config.toml'
+    config.write_text(config.read_text().replace(
+        '[execution.pes]\n', '[execution.pes]\nsubmit_options = ["--qos=normal"]\n'))
+    (run_dir / 'jobscript.sh').write_text('#!/bin/bash\n#SBATCH --qos=debug\n'
+                                          '##SBATCH --qos=ignored\n')
+    assert cli(run_dir, *command) == 0
+    warnings = capsys.readouterr().err
+    assert 'has an #SBATCH --qos=debug: it holds for the jobs of match,' in warnings
+    assert '--qos=ignored' not in warnings
 
 
 @pytest.mark.skipif(os.name != 'posix', reason='the orchestrator in the background is POSIX only')

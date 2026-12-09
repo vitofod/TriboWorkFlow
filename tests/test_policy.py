@@ -21,7 +21,8 @@ from triboworkflow.execution.archive import archive_attempt
 from triboworkflow.execution.jobs import Launch
 from triboworkflow.execution.manager import JobManager
 from triboworkflow.execution.policy import (Decision, LaunchSetup, PolicyError, decide,
-                                            level_values, manual_launch, unchanged_relaunches)
+                                            level_values, manual_launch, time_limit_stops,
+                                            unchanged_relaunches)
 from triboworkflow.execution.reconcile import CalcState, Reconciler
 
 LEVEL_2 = {'mixing_beta': 0.2, 'nstep': 200}
@@ -126,10 +127,12 @@ def test_attempt_not_taken_runs_again_as_it_was(run):
 
 def test_two_unchanged_relaunches_per_level(run):
     calc_id = run.calc()
-    history(run, calc_id, made(1, 'initial', job_state='TIMEOUT', process='killed'))
+    history(run, calc_id, made(1, 'initial', job_state='TIMEOUT', process='killed'),
+            output=text(header(mixing_beta=0.4)))
     result = decision(run, calc_id)
     assert (result.action, result.launch, result.reason, result.released) == \
         ('launch', Launch(SYSTEM, calc_id, 2, 'unchanged', 1), 'job TIMEOUT', True)
+    assert result.doublings == 1
     history(run, calc_id, made(1, 'initial'), made(2, 'unchanged'))
     assert decision(run, calc_id).launch == Launch(SYSTEM, calc_id, 3, 'unchanged', 1)
     history(run, calc_id, made(1, 'initial'), made(2, 'unchanged'), made(3, 'unchanged'))
@@ -162,11 +165,12 @@ def test_count_restarts_at_a_new_level_or_a_manual_relaunch(launches, count):
 def test_max_seconds_runs_again_in_a_new_job(run):
     calc_id = run.calc()
     history(run, calc_id, made(1, 'initial', process='ended', stop='max_seconds'),
-            output=text(header(parallel=PARALLEL), MAX_SECONDS, JOB_DONE))
+            output=text(header(mixing_beta=0.4, parallel=PARALLEL), MAX_SECONDS, JOB_DONE))
     result = decision(run, calc_id)
     assert (result.action, result.launch, result.reason) == \
         ('launch', Launch(SYSTEM, calc_id, 2, 'unchanged', 1),
          'max_seconds; from scratch: prefix and outdir are not both given in input.pwi')
+    assert result.doublings == 1
 
 
 # --- restart from the output directory -----------------------------------------------------
@@ -186,7 +190,7 @@ def outdir_files(run, calc_id, names=('data-file-schema.xml', 'charge-density.da
 STEP_LIMIT = text(header(mixing_beta=0.4, nstep=150), CONVERGED, MAX_STEPS, JOB_DONE)
 RELAX = with_outdir(pwi('relax', nstep=150, mixing_beta=0.4))
 # Stops that leave files written per process, with the parallelization printed.
-TIME_LIMIT = text(header(parallel=PARALLEL), MAX_SECONDS, JOB_DONE)
+TIME_LIMIT = text(header(mixing_beta=0.4, parallel=PARALLEL), MAX_SECONDS, JOB_DONE)
 RELAX_NOT_CONVERGED = text(header(mixing_beta=0.4, nstep=150, parallel=PARALLEL), NOT_CONVERGED,
                            JOB_DONE)
 PER_PROCESS = 'from scratch: files written per process, read correctly only with the same ' \
@@ -244,7 +248,14 @@ def test_restart_only_after_a_stop_that_pw_x_closed(run, case, input_text, attem
     result = decision(run, calc_id)
     assert result.action == 'launch' and result.launch.restart is restart
     stop = attempt.stop_reason if attempt.status.process == 'ended' else f'job {attempt.job_state}'
-    assert result.reason == (stop if why is None else f'{stop}; {why}')
+    expected_reason = stop if why is None else f'{stop}; {why}'
+    if output in (None, SCF_MAX_SECONDS):
+        reason, warning = result.reason.split('; mixing_beta not changed, its value not read: ')
+        assert reason == expected_reason
+        assert ('output' if output is None else 'mixing_beta') in warning
+    else:
+        assert result.reason == expected_reason
+    assert result.doublings == int(stop in ('max_seconds', 'job TIMEOUT'))
     assert result.launch.remedies()['restart'] is restart
 
 
@@ -255,6 +266,48 @@ def test_unchanged_relaunch_keeps_the_values_of_its_level(run):
             made(2, 'remedy', level=2, job_state='NODE_FAIL', process='killed'))
     launch = decision(run, calc_id).launch
     assert launch == Launch(SYSTEM, calc_id, 3, 'unchanged', 2, LEVEL_2, INITIAL)
+
+
+def test_time_limit_stops_count_only_the_end_of_the_history():
+    attempts = [at_time_limit(), made(2, 'unchanged', job_state='NODE_FAIL', process='killed'),
+                made(3, 'unchanged', job_state='TIMEOUT', process='killed'),
+                made(4, 'unchanged', process='ended', stop='max_seconds')]
+    assert time_limit_stops(attempts) == 2
+    completed = made(5, 'manual', process='ended', stop='completed', job_state='TIMEOUT')
+    assert time_limit_stops([*attempts, completed]) == 0
+
+
+@pytest.mark.parametrize('beta, expected', [(0.2, 0.5), (0.3, 0.5), (0.3001, None)])
+def test_walltime_relaunch_changes_only_low_original_mixing_beta(run, beta, expected):
+    calc_id = run.calc(input_text=pwi(mixing_beta=beta))
+    history(run, calc_id, at_time_limit(),
+            output=text(header(mixing_beta=beta), MAX_SECONDS, JOB_DONE))
+    result = decision(run, calc_id)
+    values = {} if expected is None else {'mixing_beta': expected}
+    initial = {} if expected is None else {'mixing_beta': beta}
+    assert result.launch == Launch(SYSTEM, calc_id, 2, 'unchanged', 1, values, initial)
+    assert result.doublings == 1
+    if expected is not None:
+        assert f'mixing_beta {beta} -> 0.5' in result.reason
+        history(run, calc_id, at_time_limit(),
+                made(2, 'unchanged', process='ended', stop='max_seconds',
+                     values=values, initial=initial),
+                output=text(header(mixing_beta=expected), MAX_SECONDS, JOB_DONE))
+        result = decision(run, calc_id)
+        assert result.doublings == 2
+        assert result.launch == Launch(SYSTEM, calc_id, 3, 'unchanged', 1, values, initial)
+
+
+@pytest.mark.parametrize('level, beta', [(2, 0.2), (3, 0.1)])
+def test_walltime_relaunch_keeps_the_mixing_beta_of_the_remedy(run, level, beta):
+    calc_id = run.calc(input_text=pwi(mixing_beta=0.25))
+    history(run, calc_id, made(1, 'initial'),
+            made(2, 'remedy', level, job_state='TIMEOUT', process='killed',
+                 values={'mixing_beta': beta}, initial={'mixing_beta': 0.25}))
+    result = decision(run, calc_id)
+    assert result.doublings == 1
+    assert result.launch == Launch(SYSTEM, calc_id, 3, 'unchanged', level,
+                                   {'mixing_beta': beta}, {'mixing_beta': 0.25})
 
 
 # --- remedies ------------------------------------------------------------------------------

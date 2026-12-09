@@ -218,6 +218,36 @@ def test_most_jobs_in_the_scheduler_at_the_same_time(run_dir, slurm, clock):
     assert slurm.count('sbatch') == 6
 
 
+def test_step_limit_counts_jobs_across_all_groups(run_dir, slurm, clock):
+    jobs = JobManager(run_dir, slurm, WAIT, now=clock, step_jobs=lambda step: 2)
+    jobs.add_group('batch1', 2)
+    jobs.add_group('batch2', 2)
+    jobs.cycle()
+    jobs.cycle()
+    assert slurm.count('sbatch') == 2 and jobs.group_jobs('batch2') == []
+
+    slurm.states['1000'] = 'COMPLETED'
+    jobs.cycle()
+    assert jobs.group_jobs('batch2') == ['1002']
+    assert jobs.jobs_in_queue() == 2
+    slurm.states['1001'] = 'COMPLETED'
+    jobs.cycle()
+    assert jobs.group_jobs('batch2') == ['1002', '1003']
+    assert jobs.jobs_in_queue() == 2
+
+
+def test_dry_run_counts_jobs_of_the_same_step_across_groups(run_dir, clock):
+    scheduler = JobScheduler('slurm', dry_run=True)
+    jobs = JobManager(run_dir, scheduler, WAIT, now=clock, step_jobs=lambda step: 2)
+    jobs.add_group('batch1', 1)
+    jobs.add_group('batch2', 2)
+    jobs.submit()
+    assert [cmd[0][0] for cmd in scheduler.commands] == ['sbatch', 'sbatch']
+    assert not (run_dir / layout.JOBS_REGISTRY_FILE).exists()
+    assert not any((layout.job_dir(run_dir, name) / SUBMITTED_FILE).exists()
+                   for name in ('batch1', 'batch2'))
+
+
 class RefusesTheSecond(SimulatedSlurm):
     """The second ``sbatch`` is refused: a group submitted in part."""
 

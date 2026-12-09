@@ -151,6 +151,37 @@ def test_analyse_tells_the_slab_on_top_the_attempts_and_the_strain(analysed):
     assert 'questo è' not in log  # the prints of the matching code are only at debug level
 
 
+def test_match_output_reports_the_common_cell_strains_and_calculation_count(analysed):
+    run_dir, code = analysed
+    assert code == 0
+    sdir = system_dir(run_dir)
+    doc = read_system(sdir).document
+    output = (sdir / 'match' / 'match.output').read_text(encoding='utf-8')
+    rows = {words[0]: [float(value) for value in words[1:]]
+            for line in output.splitlines() if line.strip() and not line.startswith('#')
+            for words in [line.split()]}
+    a_vec, b_vec = np.array(doc['structure']['init']['interface']['lattice']['matrix'][:2])
+    a, b = np.linalg.norm(a_vec), np.linalg.norm(b_vec)
+    area = np.linalg.norm(np.cross(a_vec, b_vec))
+    gamma = np.degrees(np.arccos(np.dot(a_vec, b_vec) / (a * b)))
+    assert rows['interface'][:4] == pytest.approx((a, b, gamma, area), abs=5.1e-7)
+    for slab in ('top', 'bottom'):
+        sa, sb, sgamma, sarea, count, _ = rows[f'{slab}_supercell']
+        assert count >= 1
+        assert rows[slab] == pytest.approx(
+            (100 * (a / sa - 1), 100 * (b / sb - 1), gamma - sgamma,
+             100 * (area / sarea - 1)), abs=1e-4)
+    assert rows['top'][0] * rows['bottom'][0] < 0  # one slab expands and the other contracts
+    count = len(doc['highsym']['inter_unique'])
+    assert f'Calculations of pw.x: {count} in pes and as many in pes_scf' in output
+
+
+def test_match_is_no_longer_done_without_its_summary(run_copy):
+    (system_dir(run_copy) / 'match' / 'match.output').unlink()
+    assert get_step('match').entries_done(run_copy, SYSTEM)
+    assert not get_step('match').done(run_copy, SYSTEM)
+
+
 def test_orchestrator_keeps_the_step_completed(run_copy):
     report = build_orchestrator(run_copy, steps=['match']).analyse_step(SYSTEM, 'match')
     assert report.status == 'completed'

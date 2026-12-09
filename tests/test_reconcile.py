@@ -241,6 +241,17 @@ def test_error_of_pw_needs_the_user_with_its_details(run):
     assert output.read_text() == text(HEADER, ERROR)  # kept for the user
 
 
+def test_c_bands_needs_the_user_with_smearing_and_band_advice(run):
+    error = [ERROR[0], '     Error in routine  c_bands (1):',
+             '     too many bands are not converged', *ERROR[3:]]
+    calc_id, _ = started(run, 'FAILED', output=text(HEADER, error))
+    state = run.reconcile(calc_id)
+    assert state.state == 'manual'
+    assert 'c_bands (1): too many bands are not converged' in state.reason
+    assert 'larger smearing (degauss) and more bands (nbnd)' in state.reason
+    assert '[namelists.SYSTEM]' in state.reason
+
+
 def test_error_of_pw_seen_by_the_worker_and_archived(run):
     calc_id, job_id = started(run, output=text(HEADER, ERROR))
     run.finish(calc_id, status=store.Status('crashed', None, 'n/a'), stop_reason='error',

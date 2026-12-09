@@ -362,6 +362,19 @@ def test_walltime_of_each_step():
     assert execution.walltime_of('shear') == 24 * 3600  # DEFAULT_WALLTIME
 
 
+@pytest.mark.parametrize('walltime, cap, hours', [
+    ('04:00:00', None, [4, 8, 16, 24]),
+    ('04:00:00', '10:00:00', [4, 8, 10, 10]),
+    ('30:00:00', '24:00:00', [30, 30, 30, 30]),
+])
+def test_walltimes_of_consecutive_time_limit_relaunches(walltime, cap, hours):
+    edits = {'execution.pes.walltime': walltime}
+    if cap is not None:
+        edits['execution.max_walltime'] = cap
+    execution = settings_from_dict(edited(WORKFLOW, edits)).execution
+    assert [execution.relaunch_walltime('pes', n) for n in range(4)] == [h * 3600 for h in hours]
+
+
 def test_walltime_missing_only_for_the_steps_that_submit_jobs():
     walltimes = {f'execution.{step}': DELETE for step in WALLTIME_STEPS}
     execution = settings_from_dict(edited(WORKFLOW, walltimes)).execution
@@ -818,6 +831,12 @@ ERRORS = [
      'unknown key (allowed keys: scheduler, jobscript'),
     ('step-key', W, {'execution.pes.time': '01:00:00'}, 'execution.pes.time',
      'unknown key (allowed keys: walltime, groups, submit_options)'),
+    ('max-walltime-number', W, {'execution.max_walltime': 3600}, 'execution.max_walltime',
+     'expected str, got 3600'),
+    ('max-walltime-format', W, {'execution.max_walltime': '24:60:00'}, 'execution.max_walltime',
+     'give "HH:MM:SS" > 0'),
+    ('max-walltime-zero', W, {'execution.max_walltime': '00:00:00'}, 'execution.max_walltime',
+     'give "HH:MM:SS" > 0'),
     ('walltime-number', W, {'execution.pes.walltime': 3600}, 'execution.pes.walltime',
      'expected str, got 3600'),
     ('walltime-format', W, {'execution.pes.walltime': '1-00:00:00'}, 'execution.pes.walltime',

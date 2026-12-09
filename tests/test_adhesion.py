@@ -823,6 +823,24 @@ def test_adhesion_output(surfaces_copy):
     assert f'{values["corrugation_jm2"]:.8f} J/m^2' in text
 
 
+def test_adhesion_reports_inconsistent_magnetizations(surfaces_copy, caplog,
+                                                      write_magnetizations):
+    calc_ids = finish_adhesion(surfaces_copy)
+    sdir = system_dir(surfaces_copy, SYSTEM)
+    write_magnetizations(sdir, {'adhesion/interface_min': (-2, 12),
+                               'adhesion/interface_max': (10, 12),
+                               'adhesion/bot_slab': (6, 7), 'adhesion/top_slab': (4, 5)})
+    step = adhesion.AdhesionStep()
+    step.analyse(surfaces_copy, SYSTEM, calc_ids)
+    assert step.done(surfaces_copy, SYSTEM)
+    assert f'{SYSTEM}/adhesion: the magnetizations of the calculations combined disagree' \
+        in caplog.text
+    output = adhesion.output_path(sdir, 'regular').read_text()
+    assert re.search(r'^#\s+interface_min\s+-2\.00\s+12\.00$', output, re.MULTILINE)
+    assert ('# Warning: |total| magnetization of interface_min 2.00, '
+            'of the slabs 6.00 + 4.00 = 10.00') in output
+
+
 def test_done_needs_adhesion_output(surfaces_copy):
     calc_ids = finish_adhesion(surfaces_copy)
     adhesion.AdhesionStep().analyse(surfaces_copy, SYSTEM, calc_ids)

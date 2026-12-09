@@ -1028,6 +1028,22 @@ def test_the_densities_are_not_changed_by_the_analysis(done_copy):
                       for c in calc_ids]
 
 
+def test_charge_reports_inconsistent_magnetizations(done_copy, caplog, write_magnetizations):
+    run_dir, calc_ids, _, kind = done_copy
+    sdir = system_dir(run_dir, SYSTEM)
+    values = {'interface': (4, 12), 'bot_slab': (-4, 9), 'top_slab': (2, 7)}
+    write_magnetizations(sdir, {calc_id: values[calc_id.split('_', 2)[2]]
+                                for calc_id in calc_ids})
+    step = charge.ChargeStep()
+    step.analyse(run_dir, SYSTEM, calc_ids)
+    assert step.done(run_dir, SYSTEM)
+    assert f'{SYSTEM}/charge: the magnetizations of the calculations combined disagree' \
+        in caplog.text
+    output, _ = files_of(run_dir, kind)
+    assert ('# Warning: absolute magnetization of interface 12.00, '
+            'of the slabs 9.00 + 7.00 = 16.00') in output.read_text()
+
+
 # --- errors of the analysis: nothing is saved ---------------------------------------------------
 
 def system_bytes(run_dir):

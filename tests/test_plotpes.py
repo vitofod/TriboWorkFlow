@@ -295,15 +295,36 @@ def test_message_of_the_analysis(pes_copy, caplog):
     with caplog.at_level(logging.INFO, logger=plotpes.__name__):
         plotpes.StaticPlotPesStep().analyse(pes_copy, CUCU, [])
     lines = [record.getMessage() for record in caplog.records if record.name == plotpes.__name__]
-    assert lines[0].startswith('plotpes_scf: interpolation in eV: ')
-    assert lines[1].startswith('plotpes_scf: interpolation in J/m^2 and figure: ')
-    assert lines[2] == (f'{CUCU}: plotpes_scf: PES pes_scf (slab_from_scratch) interpolated: '
-                        '4 high-symmetry points, 12 in the cell, 12 after removing the '
-                        'duplicates')
-    assert lines[3].startswith(f'{CUCU}: interpolation in eV ')
-    assert lines[4] == (f'{CUCU}: figure written in plotpes_scf/: pes_Cu111-Cu111.png and '
-                        'pes_Cu111-Cu111.pdf; with the positions of the interpolation: '
-                        'pes_Cu111-Cu111_points.png')
+    start, interpolation, figure, summary, energies, written = lines
+    assert start == ('plotpes_scf: interpolation in eV started: 4 high-symmetry points, '
+                     '12 positions in the cell, at most 1728 points replicated 6 x 6 around '
+                     'it (a matrix of at most 0.0 GiB alone)')
+    assert interpolation.startswith('plotpes_scf: interpolation in eV: ')
+    assert figure.startswith('plotpes_scf: interpolation in J/m^2 and figure: ')
+    assert summary == (f'{CUCU}: plotpes_scf: PES pes_scf (slab_from_scratch) interpolated: '
+                       '4 high-symmetry points, 12 in the cell, 12 after removing the '
+                       'duplicates')
+    assert energies.startswith(f'{CUCU}: interpolation in eV ')
+    assert written == (f'{CUCU}: figure written in plotpes_scf/: pes_Cu111-Cu111.png and '
+                       'pes_Cu111-Cu111.pdf; with the positions of the interpolation: '
+                       'pes_Cu111-Cu111_points.png')
+
+
+def test_large_interpolation_logs_the_matrix_estimate_before_allocating(pes_done, caplog,
+                                                                      monkeypatch):
+    inputs = plotpes.plotpes_inputs(sdir(pes_done), read_system(sdir(pes_done)),
+                                    load_run(pes_done), 'plotpes_scf')
+    inputs = dataclasses.replace(inputs, all_shifts={'one': [None] * 200, 'two': [None] * 300})
+
+    def stop_before_allocating(*args, **kwargs):
+        assert '4 high-symmetry points, 500 positions in the cell' in caplog.text
+        assert 'at most 72000 points' in caplog.text and '38.6 GiB' in caplog.text
+        raise MemoryError('simulated allocation failure')
+
+    monkeypatch.setattr(plotpes, 'get_pes', stop_before_allocating)
+    with caplog.at_level(logging.INFO, logger=plotpes.__name__):
+        with pytest.raises(MemoryError, match='simulated allocation failure'):
+            plotpes.interpolate(inputs)
 
 
 # --- figure for an article ----------------------------------------------------------------

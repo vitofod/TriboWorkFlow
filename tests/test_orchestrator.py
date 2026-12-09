@@ -956,6 +956,34 @@ def test_relaunch_after_max_seconds_continues_from_the_output_directory(run):
         [('unchanged', 1, True), ('unchanged', 1, False)]
 
 
+def test_automatic_relaunches_of_a_step_use_separate_walltimes(run):
+    orch = orchestrator(run, ['match', 'pes'])
+    orch.execution = dataclasses.replace(EXECUTION, pes=StepJobsParams(walltime='04:00:00'))
+    orch.run_pass()
+    work(run, 'max_seconds', only=['pes/c0'])
+    work(run, 'crashed', only=['pes/c1'])
+    report = orch.run_pass()
+    manifests = [read_manifest(layout.job_dir(run.dir, group) / MANIFEST_FILE)[0]
+                 for group in report.submitted]
+    assert {manifest.walltime: [launch.calc_id for launch in manifest.calculations]
+            for manifest in manifests} == {4 * 3600: ['pes/c1'], 8 * 3600: ['pes/c0']}
+
+    work(run, 'max_seconds')
+    report = orch.run_pass()
+    manifests = [read_manifest(layout.job_dir(run.dir, group) / MANIFEST_FILE)[0]
+                 for group in report.submitted]
+    assert {manifest.walltime: [launch.calc_id for launch in manifest.calculations]
+            for manifest in manifests} == {8 * 3600: ['pes/c1'], 16 * 3600: ['pes/c0']}
+
+    work(run, 'max_seconds')
+    assert statuses(orch.run_pass())['pes'] == 'failed'
+    group = orch.relaunch(SYSTEM, 'pes/c0')
+    manifest, _ = read_manifest(layout.job_dir(run.dir, group) / MANIFEST_FILE)
+    assert manifest.walltime == 4 * 3600
+    assert [(launch.calc_id, launch.kind) for launch in manifest.calculations] == [
+        ('pes/c0', 'manual')]
+
+
 def test_restart_with_another_parallelization_needs_the_user(run):
     orch = orchestrator(run, ['match', 'pes'])
     orch.steps['pes'].input_text = PWI.replace('&CONTROL\n',

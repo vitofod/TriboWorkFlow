@@ -608,6 +608,18 @@ def test_message_of_the_analysis(run_copy, caplog):
     ]
 
 
+@pytest.mark.parametrize('name', ['pes', 'pes_scf'])
+def test_pes_warns_when_magnetizations_disagree(run_copy, caplog, write_magnetizations, name):
+    calc_ids = finish(run_copy, name)
+    write_magnetizations(layout.system_dir(run_copy, SYSTEM),
+                         {calc_ids[0]: (-3, 5), calc_ids[1]: (9, 15)})
+    STEPS[name]().analyse(run_copy, SYSTEM, calc_ids)
+    assert STEPS[name]().done(run_copy, SYSTEM)
+    assert f'{SYSTEM}/{name}: the magnetizations of the calculations combined disagree' in caplog.text
+    assert '|total| magnetization from 3.00' in caplog.text
+    assert 'absolute magnetization from 5.00' in caplog.text
+
+
 @pytest.mark.parametrize('names', [('pes',), ('pes_scf',), ('pes_scf', 'pes')])
 def test_the_steps_from_the_command_line(tmp_path, names, capsys):
     """match, then each PES prepared, completed by a worker and analysed: the

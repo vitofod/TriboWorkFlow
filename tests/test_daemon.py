@@ -219,6 +219,27 @@ def test_passes_stopped_by_a_signal_in_a_row_stop_the_orchestrator(run_dir):
     assert 'Pass 3' not in read(run_dir / daemon.LOG_FILE), report(run_dir)
 
 
+def test_pass_with_nonzero_exit_is_retried_and_success_resets_the_count(
+        tmp_path, monkeypatch, caplog):
+    codes = iter([1, daemon.PASS_GOES_ON, 2, daemon.PASS_OVER])
+    monkeypatch.setattr(daemon.subprocess, 'call', lambda *args, **kwargs: next(codes))
+    one_pass = daemon.pass_in_child(tmp_path, FACTORY)
+    assert [one_pass(n) for n in range(1, 5)] == [False, False, False, True]
+    assert 'Pass 1: its process ended with code 1' in caplog.text
+    assert 'Pass 3: its process ended with code 2' in caplog.text
+    assert 'the next pass completes it' in caplog.text
+
+
+@pytest.mark.parametrize('codes', [[1, 2], [1, -signal.SIGTERM], [-signal.SIGTERM, 1]])
+def test_consecutive_failed_passes_report_errors_and_signals(tmp_path, codes, monkeypatch):
+    exits = iter(codes)
+    monkeypatch.setattr(daemon.subprocess, 'call', lambda *args, **kwargs: next(exits))
+    one_pass = daemon.pass_in_child(tmp_path, FACTORY)
+    assert one_pass(1) is False
+    with pytest.raises(DaemonError, match=r'passes 1, 2 failed in a row .*the orchestrator stops'):
+        one_pass(2)
+
+
 @posix_only
 def test_failed_start_is_reported(run_dir):
     with pytest.raises(DaemonError, match=r'not running: pid \d+ exited with code 1 at its '

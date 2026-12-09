@@ -148,6 +148,33 @@ def test_energy_of_the_last_cycle_only():
     assert pw_values(text, 'scf').energy is None
 
 
+def test_collinear_magnetizations_follow_the_last_scf_and_keep_their_units():
+    s = structure()
+    text = pw_output(s, job_done=False)
+    text += ('     total magnetization       =    8.00 Bohr mag/cell\n'
+             '     absolute magnetization    =   12.00 Bohr mag/cell\n'
+             '     Self-consistent Calculation\n\n')
+    text += '\n'.join(scf_cycle(len(s), -31.1))
+    text += ('\n     total magnetization       =   -3.25 Bohr mag/cell\n'
+             '     absolute magnetization    =    6.75 Bohr mag/cell\n')
+    text += '\n'.join(JOB_DONE) + '\n'
+    values = pw_values(text, 'scf')
+    assert (values.total_magnetization, values.absolute_magnetization) == (-3.25, 6.75)
+    output = parse_output(text, 'scf', structure_in(s)).results['output']
+    assert (output['total_magnetization'], output['absolute_magnetization']) == (-3.25, 6.75)
+
+
+def test_a_noncollinear_total_is_not_read_as_a_scalar():
+    s = structure()
+    text = pw_output(s, job_done=False)
+    text += ('     total magnetization       =   1.00 2.00 3.00 Bohr mag/cell\n'
+             '     absolute magnetization    =   6.75 Bohr mag/cell\n')
+    values = pw_values(text, 'scf')
+    assert (values.total_magnetization, values.absolute_magnetization) == (None, 6.75)
+    values = pw_values(pw_output(s), 'scf')
+    assert (values.total_magnetization, values.absolute_magnetization) == (None, None)
+
+
 def test_exclamation_mark_elsewhere_in_a_line_is_not_the_energy():
     text = replace(pw_output(structure()), '!    total energy              =',
                    '     note: !    total energy              =')

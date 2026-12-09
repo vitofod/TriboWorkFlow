@@ -104,16 +104,27 @@ def sacct_file(path, jobs, run_dir=None, limit='01:00:00'):
 def test_a_finished_run_has_no_problem(run):
     found = verdicts(run)
     assert {v for v, _ in found.values()} == {'ok', 'note', 'not observed'}
-    assert {s for s, (v, _) in found.items() if v == 'not observed'} == {'accounting'}
+    assert {s for s, (v, _) in found.items() if v == 'not observed'} == {
+        'accounting', 'magnetization'}
     # The strings of the shear stopped at nstepmax = 2: the entries say so.
     assert {s for s, (v, _) in found.items() if v == 'note'} == {'shear convergence'}
     assert 'stopped at nstepmax = 2 without converging' in found['shear convergence'][1]
 
 
+def test_report_warns_about_magnetization_at_the_same_geometry(run, write_magnetizations):
+    write_magnetizations(sdir(run), {'adhesion/interface_min': (2, 5),
+                                     'ppes/min_site_0.0': (-10, 14)})
+    verdict, details = verdicts(run)['magnetization']
+    assert verdict == 'note'
+    assert 'same geometry at min_site:' in details
+    assert '2.00 (adhesion interface_min) to 10.00 (ppes min_site_0.0)' in details
+
+
 def test_every_topic_is_reported(run):
     found = verdicts(run)
     for subject in ('steps', 'pes calculations', 'pes_scf calculations', 'adhesion calculations',
-                    'ppes calculations', 'charge calculations', 'spin', 'slab 1', 'slab 2', 'pes',
+                    'ppes calculations', 'charge calculations', 'spin', 'magnetization',
+                    'slab 1', 'slab 2', 'pes',
                     'pes_scf', 'plotpes', 'plotpes job', 'plotpes_scf', 'plotpes_scf job',
                     'adhesion', 'ppes', 'charge fragments', 'charge densities',
                     'charge contact plane', 'shear job', 'shear time', 'shear warnings',
