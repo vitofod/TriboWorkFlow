@@ -68,7 +68,8 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from triboworkflow.core.guard import NotOnHPCError, hpc_only
-from triboworkflow.core.settings.schema import DEFAULT_WALLTIME, slurm_time_min_option
+from triboworkflow.core.settings.schema import (ANALYSIS_JOB_STEPS, DEFAULT_WALLTIME,
+                                                slurm_time_min_option)
 from triboworkflow.core.store.atomic import check_json_value, read_json, write_json
 from triboworkflow.core.store.fingerprint import bytes_digest, check_fingerprint
 from triboworkflow.core.store.record import check_keys, check_name, read_record, split_calc_id
@@ -100,6 +101,11 @@ ANALYSIS_MODULE = 'triboworkflow.cli.analysis_job'
 # repeats, after a crash or a kill; at the next level of the remedies, to help
 # convergence; asked for by the user.
 LAUNCH_KINDS = ('initial', 'unchanged', 'remedy', 'manual')
+# mixing_beta of an attempt at level 1 relaunched after a stop at its time limit, when the one
+# of the user is at most TIME_LIMIT_BETA_BELOW (policy.time_limit_values): the only value that
+# a launch at level 1 may replace.
+TIME_LIMIT_BETA = 0.5
+TIME_LIMIT_BETA_BELOW = 0.3
 
 _MANIFEST_KEYS = ('schema_version', 'name', 'scheduler', 'run_command', 'pp_command',
                   'jobscript_digest', 'walltime', 'max_seconds_margin', 'calculations')
@@ -141,12 +147,13 @@ class Launch:
         input, of the attempt it repeats.
     values : dict, optional
         Values of the parameters of the remedies at ``level``, by name, that
-        replace those of ``input.pwi`` (some may be equal to them); empty at
-        level 1, not empty above.
+        replace those of ``input.pwi`` (some may be equal to them); not empty
+        above level 1. At level 1, empty or, after a stop at the time limit,
+        ``{'mixing_beta': TIME_LIMIT_BETA}`` (``policy.time_limit_values``).
     initial_values : dict, optional
         Effective values of the same parameters at level 1, read from the
-        summary of pw.x, from which the levels are computed; empty at level 1,
-        not empty above.
+        summary of pw.x, from which the levels are computed; not empty above
+        level 1, and at level 1 only with ``values``.
     restart : bool, optional
         True if the attempt continues the previous one from the files that
         pw.x left in the output directory (``restart_mode = 'restart'``);
@@ -197,9 +204,11 @@ class Launch:
                 check_json_value(value, f'{where}: {name}')
             except ValueError as error:
                 raise JobError(str(error)) from None
-            if self.level == 1 and value:
-                raise JobError(f'{where}: at level 1 the input runs as prepared, '
-                               f'{name} = {value!r}')
+            if self.level == 1 and value and (self.values != {'mixing_beta': TIME_LIMIT_BETA}
+                                              or not self.initial_values):
+                raise JobError(f'{where}: at level 1 the input runs as prepared, but for '
+                               f'mixing_beta = {TIME_LIMIT_BETA} after a stop at the time '
+                               f'limit, with initial_values: {name} = {value!r}')
             if self.level > 1 and not value:
                 raise JobError(f'{where}: {name} is empty at level {self.level}')
             object.__setattr__(self, name, copy.deepcopy(value))
@@ -468,6 +477,85 @@ def jobscript_time_min(path):
         If the jobscript cannot be read.
     """
     return any(slurm_time_min_option(word) for words in _sbatch_lines(path) for word in words)
+
+
+def jobscript_qos(path):
+    """``--qos`` of the ``#SBATCH`` lines of a jobscript of Slurm.
+
+    The lines are read as ``jobscript_time`` reads them: a line that starts
+    with another ``#`` (``##SBATCH``) is a comment. ``--qos=Q``, ``--qos Q``,
+    ``-q Q`` and ``-qQ`` are recognised, and the last one counts.
+
+    Returns
+    -------
+    str or None
+        None if the jobscript gives no QoS.
+
+    Raises
+    ------
+    OSError
+        If the jobscript cannot be read.
+    """
+    found = None
+    for words in _sbatch_lines(path):
+        for i, word in enumerate(words):
+            if word.startswith('--qos='):
+                found = word[len('--qos='):]
+            elif word in ('--qos', '-q') and i + 1 < len(words):
+                found = words[i + 1]
+            elif word.startswith('-q') and len(word) > 2:
+                found = word[2:]
+    return found or None
+
+
+def _sets_slurm_qos(option):
+    """Whether an option of ``sbatch`` sets the QoS of the job (``--qos``, ``-q``)."""
+    option = option.strip()
+    return re.split(r'[=\s]', option, maxsplit=1)[0] == '--qos' or option.startswith('-q')
+
+
+def qos_notes(execution, steps, jobscript, analysis_jobscript):
+    """Warnings on an ``#SBATCH --qos`` in the jobscripts of a run, for ``check`` and ``start``.
+
+    The QoS of a jobscript holds for the jobs of every step that uses it and
+    gives no ``--qos`` in its ``submit_options``: a QoS for short tests (a
+    short walltime, few jobs) written there reaches the long calculations too.
+
+    Parameters
+    ----------
+    execution : triboworkflow.core.settings.schema.ExecutionParams
+    steps : iterable of str
+        Steps of the run.
+    jobscript, analysis_jobscript : path-like or None
+        Jobscript of the calculations and of the analyses in a job
+        (``jobscript_path``, ``analysis_jobscript_path``).
+
+    Returns
+    -------
+    list of str
+        One warning for each jobscript with a QoS, naming the steps it holds
+        for; none without Slurm. A jobscript that cannot be read is left to
+        the writing of the jobs, which reports it.
+    """
+    if execution.scheduler != 'slurm':
+        return []
+    users = {}
+    for step in execution.job_steps(list(steps)):
+        path = analysis_jobscript if step in ANALYSIS_JOB_STEPS else jobscript
+        if path is not None and not any(map(_sets_slurm_qos, execution.options_of(step))):
+            users.setdefault(Path(path), []).append(step)
+    notes = []
+    for path, names in users.items():
+        try:
+            qos = jobscript_qos(path)
+        except (OSError, ValueError):
+            continue
+        if qos is not None:
+            notes.append(f'{path} has an #SBATCH --qos={qos}: it holds for the jobs of '
+                         f'{", ".join(names)}, which give no --qos in their submit_options; a QoS '
+                         'for short tests belongs in [execution.<step>].submit_options of the '
+                         'steps that need it')
+    return notes
 
 
 def _sbatch_lines(path):

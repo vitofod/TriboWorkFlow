@@ -102,7 +102,9 @@ Outcome of an ended attempt (``attempt_outcome``):
   the previous attempts could not be removed (``Attempt.outdir_removal``
   ``'failed'``); the end of the process not known; an error of pw.x
   (``Error in routine``), reported with its routine, code and message read
-  from the output, which is kept: the user may run the attempt again; any
+  from the output, which is kept, and with an advice for the errors of
+  ``status.ERROR_ADVICE`` (``c_bands``: a larger smearing and more bands):
+  the user may run the attempt again; any
   other reason of the stop (``user_request``, ``optimizer_failed``, not
   recognized); a job ended in any other state (e.g. Slurm ``CANCELLED``,
   ``DEADLINE``, ``OUT_OF_MEMORY``, HTCondor removed).
@@ -121,8 +123,8 @@ from triboworkflow.core.store import (Attempt, AttemptFile, DensityRun, Status, 
                                       read_record, write_record)
 from triboworkflow.engines.qe.ppi import PROGRAM as PP_PROGRAM
 from triboworkflow.engines.qe.results import Parsed
-from triboworkflow.engines.qe.status import (PwOutputError, read_pw_status, record_status,
-                                             version_warning)
+from triboworkflow.engines.qe.status import (PwOutputError, error_advice, read_pw_status,
+                                             record_status, version_warning)
 
 from .archive import RESTART_COUNT_KEY, read_claim, released_in_part
 from .jobs import MANIFEST_FILE, is_withdrawn, read_manifest
@@ -621,7 +623,9 @@ class Reconciler:
             return outcome, f'{PW_ERROR}; details not read from {output}: {failure}'
         if error is None:
             return outcome, f'{PW_ERROR}; no error found in {output}'
-        return outcome, f'{PW_ERROR}: {error} (output: {output})'
+        advice = error_advice(error)
+        return outcome, f'{PW_ERROR}: {error} (output: {output})' + (
+            f'. Advice: {advice}' if advice else '')
 
     # --- jobs ------------------------------------------------------------------
 
@@ -752,6 +756,11 @@ class Reconciler:
         return status, pw.stop_reason, pw.clean_stop, parsed, pw
 
     # --- groups ----------------------------------------------------------------
+
+    def listing(self, system, calc_id, n):
+        """Groups of jobs that list attempt ``n`` of a calculation, in the order they were
+        written; read from the manifests only."""
+        return self._groups(system, calc_id, n)
 
     def _groups(self, system, calc_id, n):
         return tuple(name for name, _ in self.launches.get((system, calc_id), {}).get(n, []))

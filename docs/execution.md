@@ -101,6 +101,16 @@ more than the calculations of the group (the reduction is logged), from the
 directory of the group, where the scheduler writes the logs. With 16
 calculations, `groups = 1` runs them one after the other, `groups = 4` up to
 four at a time, `groups = 16` all at once, as the scheduler starts the jobs.
+
+`groups` is also the most jobs of the calculations of a step in the
+scheduler at the same time, waiting or running, over all its groups
+(`JobManager(step_jobs=)`, counted as `max_jobs` of `[execution]`): the group of a
+relaunch, written while the jobs of the first group still run, waits until
+some of them end, then its jobs are submitted, a few at a time if needed
+(`Group <name>: <n> jobs wait to be submitted, <groups> jobs of
+<system>/<step> already in the scheduler (groups of the step)` in the log).
+The groups of an analysis, one job each, are not limited by it.
+
 Submitting where the command of the scheduler does not exist stops with a
 clear error (`core/guard.py`); a dry run (`JobScheduler(..., dry_run=True)`)
 records the commands without running them, and works anywhere.
@@ -429,7 +439,43 @@ from the summary at the beginning of its output; when `input.pwi` writes
 them they must agree with the summary. They are kept with the launches above
 level 1, whose values the worker writes in `run.pwi`. `nstep` counts the
 steps of one execution of pw.x: after a restart it counts again from the
-first, while the optimizer keeps its history.
+first, while the optimizer keeps its history. So does `electron_maxstep` for
+the iterations of the SCF, while the number that pw.x prints goes on from
+the SCF interrupted at `max_seconds`: in a Fe/Ni calculation the first
+attempt stopped at iteration 109, the second printed `Calculation restarted
+from scf iteration # 110` and `convergence has been achieved in 259
+iterations`, with `electron_maxstep = 200`.
+
+**Relaunches after a stop at the time limit.** An attempt that stopped at
+its time limit (pw.x at `max_seconds`, or the job at its walltime, Slurm
+`TIMEOUT`) is `unchanged`: the walltime may have been too short, or the SCF
+too slow. Its relaunch gets a longer walltime and, at level 1, a faster
+mixing:
+
+- walltime: the one of the step doubled once for each attempt that stopped
+  at its time limit in a row (`policy.time_limit_stops`), never above
+  `max_walltime` of `[execution]` (24 hours by default) and never below the
+  walltime of the step. With `walltime = "04:00:00"`: 4 h, then 8 h, then
+  16 h; after the two unchanged relaunches of a level the user decides, also
+  when each attempt advanced (a relaxation that made steps in each one):
+  `relaunch` then starts the count again. The
+  orchestrator writes these launches in groups of their own (`Group <name>:
+  <n> calculations of <system>/<step>, walltime 08:00:00 after 1 stops at
+  the time limit in a row`), and the worker gives pw.x a `max_seconds` from
+  that walltime;
+- `mixing_beta`: at level 1 a value of at most 0.3 becomes 0.5
+  (`policy.time_limit_values`), written in `run.pwi`; the effective values
+  of level 1 are kept with the launch, so that the levels of the remedies
+  are still computed from those of the user. Above level 1 it stays: there a
+  low `mixing_beta` is the remedy of an SCF that did not converge. When the
+  value cannot be read from the output of the last attempt, the relaunch
+  goes on without the change, with the reason.
+
+A relaunch whose walltime the queue does not allow (e.g. a debug QoS of
+30 minutes) is refused by the scheduler: the group is `refused` and the
+user fixes it (*Submission*). A `max_seconds` written in `input.pwi` below
+the time left stays the limit of pw.x, whatever the walltime. A relaunch
+asked for by the user (`relaunch`) takes the walltime of the step as it is.
 
 `policy.manual_launch` gives the launch of a relaunch asked for by the user:
 allowed only when the worker of the last attempt is surely over (no claim,
@@ -804,11 +850,13 @@ which builds the orchestrator again with the factory, runs the pass, logs it
 process in the background only waits between passes. Each pass has the whole
 limit. A pass stopped by a signal leaves an error in `orchestrator.log` (`Pass
 <n>: its process was stopped by the signal SIGKILL ...`) and the next pass
-completes it, as after any interruption; after two such passes in a row the
-orchestrator stops, since the limit is then too low for a pass. A pass that
-ends with an error stops the orchestrator, with its traceback in the log. The
-pass under way is not signalled by `stop`: it ends, then the orchestrator
-stops.
+completes it, as after any interruption. A pass whose process ends with an
+error is treated the same way (`Pass <n>: its process ended with code 1 ...`,
+after its traceback in the log): the error may be transient, as the
+`BrokenPipeError` that ended passes at their start on a login node.
+After two failed passes in a row the orchestrator stops: the limit is then
+too low for a pass, or the error is not transient. The pass under way is not
+signalled by `stop`: it ends, then the orchestrator stops.
 
 The commands of the command line (`triboworkflow start`, `stop`, `status`,
 the phases of a step and the actions of the user) are described in

@@ -221,6 +221,12 @@ _STEP_KEYS = ('status', 'reason', 'calculations', 'error', 'calcs', 'attention',
               'updated')
 
 
+def _hms(seconds):
+    """``"HH:MM:SS"`` of a number of seconds, as the walltimes are written in the settings."""
+    minutes, seconds = divmod(int(seconds), 60)
+    return f'{minutes // 60:02d}:{minutes % 60:02d}:{seconds:02d}'
+
+
 def cpu_note():
     """Tail of the log line of a pass: the CPU time used so far by this process.
 
@@ -1025,9 +1031,14 @@ class Orchestrator:
                 except ArchiveError as error:
                     note('uncertain', state, f'not archived: {error}')
                     continue
-                launches.append(decision.launch)
+                launches.append((decision.launch, decision.doublings))
                 note('launched', state, decision.reason)
-        written = [self._write_group(system, name, launches)] if launches else []
+        # One group per walltime: the relaunches after stops at the time limit get longer ones.
+        by_doublings = {}
+        for launch, doublings in launches:
+            by_doublings.setdefault(doublings, []).append(launch)
+        written = [self._write_group(system, name, group, doublings)
+                   for doublings, group in sorted(by_doublings.items())]
         entry.update(calcs=dict(calcs), attention=attention)
         if calcs['completed'] == len(states) and not analyse:
             self._set(entry, 'running', 'calculations completed: run analyse')
@@ -1044,14 +1055,23 @@ class Orchestrator:
             self._set(entry, 'running')
         return written
 
-    def _write_group(self, system, name, launches):
-        """Write and register a new group of jobs for launches of one step."""
+    def _write_group(self, system, name, launches, doublings=0):
+        """Write and register a new group of jobs for launches of one step.
+
+        ``doublings``: the stops at the time limit in a row before these
+        launches (``Decision.doublings``); the walltime of the step is doubled
+        as many times, up to ``max_walltime`` (``relaunch_walltime``).
+        """
         group = self._group_name(system, name)
-        manifest = Manifest.from_execution(group, launches, self.execution,
-                                           self._walltime(group, name))
+        walltime = self._walltime(group, name)
+        if doublings:
+            walltime = self.execution.relaunch_walltime(name, doublings)
+        manifest = Manifest.from_execution(group, launches, self.execution, walltime)
         write_job(self.run_dir, manifest, self.jobscript)
         self.manager.add_group(group, self._groups(name))
-        logger.info('Group %s: %d calculations of %s/%s', group, len(launches), system, name)
+        logger.info('Group %s: %d calculations of %s/%s%s', group, len(launches), system, name,
+                    f', walltime {_hms(walltime)} after {doublings} stops at the time limit in a '
+                    'row' if doublings else '')
         return group
 
     def _groups(self, name):

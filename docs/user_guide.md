@@ -315,8 +315,16 @@ list: the one whose formula and Miller indices come first alphabetically
 If no match is found, `max_area`, `max_length_tol` and `max_area_ratio_tol` are
 enlarged (×1.01, then ×1.02, and so on; `max_angle_tol` is not) up to a factor
 of 1.5, after which the step stops with `Matching not converged`. The values actually used are written in
-the entries and in the message of the step. A smaller `max_area` gives a
+the entries, in the message of the step and in `match/match.output`. A smaller `max_area` gives a
 smaller interface, with fewer atoms in every calculation.
+
+The workflow sets no limit on the strain of the slabs. `match/match.output`
+gives, for each slab, its cell, the supercell matched to the other slab and
+the strain of a, b, the angle between them and the area: read it before any
+calculation (section 8, stage 1). With `max_angle_tol = 0.4` a match can
+change the angle of a slab by several degrees (Fe3C(010) on Ni(111): −8.4°
+and +10.7°, area of the Ni slab +8.2 %); a smaller `max_angle_tol`, another
+`max_area` or other slabs give another match.
 
 ### 5.3 `[interface.pes_scf]`
 
@@ -566,11 +574,12 @@ job_report_wait = 1200
 | `jobscript` | resources and environment of every job (section 6) |
 | `run_command` | pw.x command **up to the input file**, run inside the job, with the launcher your site wants (`mpirun`, `srun`, …). This is the only place that launches pw.x. The program does not compare it with the resources of the jobscript |
 | `pp_command` | pp.x command up to the input file; required by `charge` |
-| `groups` | jobs (workers) per group of every step that has none in its own section: the calculations of a group are spread over them; never more jobs than calculations. Despite its name it is a number of jobs: `groups = 8` submits 8 jobs. `--groups M` on the command line overrides it for every step; when a step that runs calculations has no value anywhere, a command in a terminal asks, and elsewhere stops with an error |
+| `groups` | jobs (workers) per group of every step that has none in its own section: the calculations of a group are spread over them; never more jobs than calculations. Despite its name it is a number of jobs: `groups = 8` submits 8 jobs, and never more than 8 jobs of the step are in the scheduler at once (the jobs of the relaunches wait for places). `check` prints it as `default groups`. `--groups M` on the command line overrides it for every step; when a step that runs calculations has no value anywhere, a command in a terminal asks, and elsewhere stops with an error |
 | `polling_interval` | seconds between two checks of the jobs; a finished job is noticed up to this much later |
 | `max_seconds_margin` | seconds kept free at the end of the walltime (default 600); below the walltime of every step that runs calculations |
 | `job_report_wait` | seconds a submitted job may stay unknown to the scheduler (default 3600) |
 | `max_jobs` | most jobs of this run in the scheduler at once, for queues that limit the jobs of a user; the others are submitted later. Default: no limit |
+| `max_walltime` | the longest walltime your scheduler allows, `"HH:MM:SS"` (default `"24:00:00"`). A calculation that stopped at its time limit runs again with the walltime of its step doubled (4 h, 8 h, 16 h), never above this; set it to the limit of your machine |
 
 In the example, `--map-by socket:PE=8 --rank-by core` (Open MPI) gives each of
 the four MPI tasks eight cores, as `--cpus-per-task=8`, and `-nk 2` splits the
@@ -596,7 +605,7 @@ walltime = "00:30:00"
 |---|---|
 | `walltime` | `"HH:MM:SS"` of each job of the step (hours may pass 24), given to the submission (`sbatch --time`). Default `24:00:00`, with a warning. It also fixes `max_seconds` of pw.x |
 | `groups` | jobs per group; only for the steps that run calculations (an error in `match`, `plotpes`, `plotpes_scf`, `shear`, which run in one job) |
-| `submit_options` | options given as they are to the submission command, after the program's own, e.g. a QoS. They win over the `#SBATCH` lines that set the same thing, but cannot remove a line. `--time`, `-t` and `--time-min` are not allowed: the time limit is `walltime` |
+| `submit_options` | options given as they are to the submission command, after the program's own, e.g. a QoS. They win over the `#SBATCH` lines that set the same thing, but cannot remove a line. `--time`, `-t` and `--time-min` are not allowed: the time limit is `walltime`. They are options of a command, not lines of a jobscript: a `#` inside the string is not a comment and reaches the command (`"###--qos=…"` becomes the name of the script for `sbatch`). To leave one out, comment the whole TOML line: `# submit_options = […]` |
 
 Jobs are named `<step>_<job-name>`, where `<job-name>` is the `--job-name` of
 the jobscript. Steps that are ready together run together, so their jobs add
@@ -620,6 +629,9 @@ jobscript = "analysis.sh"                       # relative to the run folder
 `plotpes` needs memory that grows with the square of the number of points of
 the PES, from a few MiB to tens of GiB for a large interface: put the memory in
 `analysis.sh` (or `submit_options`) and check [interface.md](interface.md#cost).
+The positions of the PES are in `match/match.output` once the match is done:
+a Fe(110)/Ni(111) of 272 positions took 7 minutes and 11 GiB; a Fe3C/Ni of
+480 positions did not end in 30 minutes. Give such analyses hours.
 The walltime of each analysis is the one of its own `[execution.<step>]`. The
 `submit_options` of this table go over the lines of the jobscript, and those
 of the section of each step go over these.
@@ -676,10 +688,13 @@ Line by line, for `jobscript.sh` of the example:
 | `source …/bin/activate` | the environment of `triboworkflow`: required. If its Python comes from a module, load that module before it (after `module purge`). `analysis.sh` has `path/to/your/virtualenv/…`, without the leading `/`: write the absolute path |
 
 `analysis.sh` asks for less where it matters: one GPU instead of four (the
-partition of the example asks for a GPU on every job), no `--exclusive`, a
-debug QoS and thirty minutes (the walltime of each step replaces them), and no
-module of QE, because the analyses run Python only; nodes, tasks and CPUs are
-the same. Memory for `plotpes` goes here.
+partition of the example asks for a GPU on every job), no `--exclusive`,
+thirty minutes (the walltime of each step replaces them), and no module of
+QE, because the analyses run Python only; nodes, tasks and CPUs are the same.
+Memory for `plotpes` goes here. Its QoS line is commented out (`##SBATCH`):
+a QoS in a jobscript holds for every step that uses it, the long analyses of
+a large cell included, and `check` and `start` warn of it. Give a debug QoS
+in the `submit_options` of the steps that fit in it (section 5.13).
 
 The example files carry the values of the machine where they were written:
 account, partition, QoS (also in the `submit_options` of some
@@ -749,7 +764,13 @@ orchestrator in the background holds it for its whole life: while it runs,
 2. **A first run in two stages.** Before the whole chain, set
    `steps = ["match"]` and start: it tests the installation, `analysis.sh` and
    the queue on one short job, and gives the number of lateral positions, hence
-   of calculations, of the real run. Then add `pes_scf` (static, the cheapest
+   of calculations, of the real run. Read
+   `systems/<system>/match/match.output` before going on: the strain of each
+   slab, the atoms of the interface (they set the time and the memory of
+   every calculation) and the number of calculations of `pes` and `pes_scf`.
+   If the match is not the one wanted, change `[interface.inter_params]` or
+   the slabs now: the match runs again, nothing else has been computed. Then
+   add `pes_scf` (static, the cheapest
    calculations): it tests `jobscript.sh`, `run_command`, the pseudopotentials
    and the QE version. Read one `systems/<system>/pes_scf/<label>/output.pwo`
    and check that `status --calcs` calls it `completed`. Keep every other
@@ -782,10 +803,16 @@ orchestrator in the background holds it for its whole life: while it runs,
 
    ```bash
    triboworkflow status              # steps, states, calculations that need you
-   triboworkflow status --calcs      # every calculation with its state
+   triboworkflow status --calcs      # every calculation with its state, group and job
    tail -f orchestrator.log          # one line per pass
    squeue -u $USER                   # the scheduler's own view
    ```
+
+   `status` reads the files only: it shows the state saved at the end of the
+   last pass (with its time), not a query to the scheduler. What you changed
+   by hand since, or a job ended since, shows after the next pass. The
+   `jobs/<group>/` folder that `status --calcs` names holds the logs of the
+   job of each calculation.
 
 7. **Stop and resume.** `triboworkflow stop` ends the automation; `start`
    goes on, recovers the jobs and the attempts, and never duplicates a
@@ -798,8 +825,9 @@ orchestrator in the background holds it for its whole life: while it runs,
    `start`.
 8. **Login node limits.** Each pass of the orchestrator runs in a process of
    its own, so a CPU-time limit per process applies to one pass, not to the
-   days the run lasts. A pass killed by the limit is logged and completed by
-   the next one; two in a row stop the orchestrator. If `start` says it `did
+   days the run lasts. A pass killed by the limit, or ended by an error, is
+   logged and completed by the next one; two failed passes in a row stop the
+   orchestrator. If `start` says it `did
    not confirm its start`, the login node is overloaded: start from another
    login node. If your site does not allow processes in the background, follow
    the run by hand with `submit` (section 7).
@@ -820,7 +848,7 @@ of the slabs (`Cu111-Al111`), or of the `name` of the two slabs if you gave them
 
 | Step | Files |
 |---|---|
-| `match` | `match/interface.extxyz`, `match/interface.json`: the interface with vacuum |
+| `match` | `match/interface.extxyz`, `match/interface.json`: the interface with vacuum; `match/match.output`: slabs, parameters requested and used, cells, supercells and strain of each slab, atoms of the interface, high-symmetry points and calculations of the PES |
 | `pes`, `pes_scf` | `pes/<label>/`, `pes_scf/<label>/`: one folder per calculation with `input.pwi`, `output.pwo`, `structure_out.extxyz`, `trajectory.extxyz`, `record.json` |
 | `plotpes`, `plotpes_scf` | in `plotpes/` and `plotpes_scf/`: `pes_<name>.png` and `.pdf`, the PES in J/m² for one column of an article; `pes_<name>_points.png`: the same with a dot on every position given to the interpolation |
 | `shear` | `shear/shear.output`: parameters, shear strength, `nstep` and `tol` of each path, and the profile along each path; `mep_<name>.png/.pdf`: the map with the three paths; `mep_profile_<name>.png/.pdf`: energy and shear stress along the paths |
@@ -874,6 +902,10 @@ of the physics do (end of this section). The usual cases:
 | a submission is `refused` (wrong partition or QoS, walltime above the limit of the queue) | fix `jobs/<group>/jobscript.sh` (keep its last line) and the jobscript of the run, or the `walltime` of the step; `status` names the group; then `clear-refusal <group>` and `start` |
 | `sbatch` timed out, outcome unknown | look for the job (`squeue -u $USER`), then `resolve-submission <group> --job-id ID` or `--no-job` |
 | a calculation `needs the user` (pw.x error, `OUT_OF_MEMORY`, `CANCELLED`, too many relaunches) | read `systems/<system>/<step>/<label>/output.pwo` and `attempts/<n>/`; fix; `stop --wait 60`, `relaunch --step <step> --calc <label>`, `start` |
+| the jobs of a large interface run out of memory (`OUT_OF_MEMORY`, or calculations that crash at their start, all alike) | the memory pw.x needs grows with the atoms of the interface, listed in `match/match.output`; pw.x prints its estimate near the beginning of the output (`Estimated max dynamical RAM per process`, `Estimated total dynamical RAM`). Give the jobs more memory or nodes (jobscript and `run_command`, read again by `relaunch`), or match a smaller interface (`[interface.inter_params]`, then the steps prepared again); an interface of hundreds of atoms may not fit in a node |
+| a calculation `needs the user` with `error in routine c_bands (1): too many bands are not converged` | the diagonalization of the bands failed: it happens with slabs whose SCF converges with difficulty, often in a relaunch that continues a non-converged SCF, and it is never relaunched automatically. A larger smearing (`degauss`) and more bands (`nbnd`) in `[namelists.SYSTEM]` often help; the values are your choice. Change `config.toml`, `stop --wait 60`, `prepare <step> --replace` (every calculation of the step whose settings changed is computed again), `start` |
+| warning `the magnetizations of the calculations combined disagree` | the calculations of an analysis converged to different magnetic states, and their energy differences may be wrong; the results are written anyway. Read the total and absolute magnetization of the outputs named; the remedy (`starting_magnetization`, the moments of the atoms, the mixing) is a choice of physics, then `prepare <step> --replace`. Details: [interface.md](interface.md), *Magnetization* |
+| a calculation stopped at its time limit (`max_seconds`, or the job `TIMEOUT`) | automatic: it runs again, continuing where pw.x can, with the walltime of its step doubled for each such stop in a row (at most `max_walltime`) and, if your `mixing_beta` is 0.3 or less, with 0.5; after two such relaunches it needs you. A queue that does not allow the longer walltime refuses the job: `status` names the group |
 | a calculation did not converge | automatic: it runs again at the next level of the remedies (more `nstep`, lower `mixing_beta`), up to level 3; after that it needs you: read its output, `stop --wait 60`, then either `relaunch --step <step> --calc <label> --level N` (N from 1 to 3) or change the settings and `prepare <step> --replace`, and `start` |
 | `charge`: «charge density failed: pp.x stopped…» | fix `pp_command`, then `relaunch --step charge` |
 | `match`, `plotpes`, `plotpes_scf` or `shear` failed (job out of memory or out of time) | never resubmitted automatically: give the jobscript more memory, or the step more time, then `triboworkflow retry <step>` |

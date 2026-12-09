@@ -33,6 +33,22 @@ Relaunches:
   ``max_steps``) runs at the next level of the remedies (``'remedy'``), up
   to ``MAX_LEVEL``; then the user decides.
 
+Relaunches after a stop at the time limit (``stopped_at_time_limit``: pw.x
+at ``max_seconds``, or the job at its walltime, Slurm ``TIMEOUT``). The
+time may simply have been too short, or the SCF too slow. Each unchanged
+relaunch gets twice the walltime of its step for each attempt that stopped
+so in a row (``time_limit_stops``, ``Decision.doublings``): 4 h, then 8 h,
+then 16 h, at most ``max_walltime`` of ``[execution]`` and never less than
+the walltime of the step (``ExecutionParams.relaunch_walltime``); the
+orchestrator writes these launches in groups of their own. At level 1, a
+``mixing_beta`` of the user of at most 0.3 becomes 0.5
+(``time_limit_values``), with the effective values kept in
+``initial_values``; above level 1 it stays, being the remedy of an SCF that
+did not converge. The count of the unchanged relaunches holds as for the
+other ones: after ``MAX_UNCHANGED`` the user decides. A ``max_seconds``
+written in ``input.pwi`` below the time left stays the limit of pw.x, a
+longer walltime notwithstanding.
+
 Levels of the remedies (``level_values``). Level 1 is ``input.pwi`` as
 prepared, with the values of the user (recommended ``nstep = 150``,
 ``mixing_beta = 0.4``). Levels 2 and 3 change ``nstep`` and ``mixing_beta``
@@ -102,7 +118,7 @@ from triboworkflow.core.store.record import PER_PROCESS_STOPS
 from triboworkflow.engines.qe.status import PwOutputError, read_parallelization, read_pw_status
 
 from .archive import read_claim
-from .jobs import LAUNCH_KINDS, JobError, Launch
+from .jobs import LAUNCH_KINDS, TIME_LIMIT_BETA, TIME_LIMIT_BETA_BELOW, JobError, Launch
 from .layout import CLAIM_FILE, INPUT_FILE, calc_dir, system_dir
 from .reconcile import LaunchError, launch_for
 from .worker import WorkerError, read_input
@@ -121,6 +137,9 @@ MIXING_BETA_LEVELS = {2: 0.2, 3: 0.1}
 NSTEP_STEPS = (200, 250)
 # Decimals of mixing beta in the summary of pw.x.
 MIXING_BETA_DECIMALS = 4
+
+# States of a job that the scheduler stopped at its walltime (Slurm).
+TIME_LIMIT_STATES = ('TIMEOUT',)
 
 # Reasons of the stop after which a relaunch may continue the last attempt;
 # user_request gets no automatic relaunch, only one asked for by the user.
@@ -169,6 +188,11 @@ class Decision:
         to look at.
     released : bool
         False if the last attempt is to be archived before ``launch`` runs.
+    doublings : int
+        For an unchanged ``launch``, the attempts that stopped at their time
+        limit in a row before it (``time_limit_stops``): its walltime is that
+        of its step doubled as many times
+        (``ExecutionParams.relaunch_walltime``). 0 for any other.
     """
 
     system: str
@@ -177,6 +201,7 @@ class Decision:
     launch: Launch | None = None
     reason: str | None = None
     released: bool = False
+    doublings: int = 0
 
 
 def level_values(level, calculation, initial):
@@ -231,6 +256,68 @@ def unchanged_relaunches(attempts):
             break
         count += 1
     return count
+
+
+def stopped_at_time_limit(attempt):
+    """Whether an attempt stopped at its time limit: pw.x at ``max_seconds``, or the job at its
+    walltime (``TIME_LIMIT_STATES``) before pw.x closed the output."""
+    if attempt.stop_reason == 'max_seconds':
+        return True
+    state = (attempt.job_state or '').split(' ', 1)[0]
+    return attempt.status.process != 'ended' and state in TIME_LIMIT_STATES
+
+
+def time_limit_stops(attempts):
+    """Attempts at the end of the history that stopped at their time limit, one after the other."""
+    count = 0
+    for attempt in reversed(attempts):
+        if not stopped_at_time_limit(attempt):
+            break
+        count += 1
+    return count
+
+
+def time_limit_values(calc_path, record, calculation, level, values, initial):
+    """Values of an unchanged relaunch after a stop at the time limit.
+
+    At level 1, a ``mixing_beta`` of the user of at most
+    ``TIME_LIMIT_BETA_BELOW`` becomes ``TIME_LIMIT_BETA``: a slow SCF may be
+    what kept the attempt from ending in time. The effective values at level 1
+    are kept in ``initial_values``, from which the levels of the remedies are
+    still computed. Above level 1 the values of the level stay: a low
+    ``mixing_beta`` there is the remedy of an SCF that did not converge.
+
+    Parameters
+    ----------
+    calc_path : pathlib.Path
+        Directory of the calculation.
+    record : triboworkflow.core.store.Record
+    calculation : str
+        ``'scf'`` or ``'relax'``.
+    level : int
+        Level of the last attempt, kept by the relaunch.
+    values, initial : dict
+        Values and initial values of the launch of the last attempt.
+
+    Returns
+    -------
+    values, initial : dict
+        Those of the relaunch.
+    note : str or None
+        The change of ``mixing_beta``, or why it was not changed (its
+        effective value not read): the relaunch goes on without it.
+    """
+    if level != 1 or values:
+        return values, initial, None
+    try:
+        effective = initial_values(calc_path, record, calculation)
+    except PolicyError as error:
+        return values, initial, f'mixing_beta not changed, its value not read: {error}'
+    if effective['mixing_beta'] > TIME_LIMIT_BETA_BELOW:
+        return values, initial, None
+    return ({'mixing_beta': TIME_LIMIT_BETA}, effective,
+            f'mixing_beta {effective["mixing_beta"]} -> {TIME_LIMIT_BETA} after a stop at the '
+            'time limit')
 
 
 def initial_values(calc_path, record, calculation):
@@ -364,8 +451,8 @@ def decide(run_dir, state, setup):
     """
     system, calc_id = state.system, state.calc_id
 
-    def make(action, launch=None, reason=state.reason):
-        return Decision(system, calc_id, action, launch, reason, state.released)
+    def make(action, launch=None, reason=state.reason, doublings=0):
+        return Decision(system, calc_id, action, launch, reason, state.released, doublings)
 
     if state.state in ('pending', 'running', 'held'):
         return make('wait')
@@ -376,8 +463,15 @@ def decide(run_dir, state, setup):
     if state.state == 'new':
         return make('launch', Launch.initial(system, calc_id))
     if state.state == 'not_taken':
+        doublings = 0
+        if state.launch.kind == 'unchanged':  # listed again with the walltime it was listed with
+            try:
+                doublings = time_limit_stops(read_record(system_dir(run_dir, system),
+                                                         calc_id).attempts)
+            except (OSError, ValueError):
+                pass
         return make('launch', state.launch, f'attempt {state.launch.n} not taken by the groups '
-                                            f'{", ".join(state.groups)}')
+                                            f'{", ".join(state.groups)}', doublings)
     path = calc_dir(run_dir, system, calc_id)
     try:
         record = read_record(system_dir(run_dir, system), calc_id)
@@ -394,10 +488,15 @@ def decide(run_dir, state, setup):
                                              f'level {level} already made')
             calculation, _ = read_input(path / INPUT_FILE)
             restart, why = can_restart(path, last, calculation, setup)
-            return make('launch', Launch(system, calc_id, n, 'unchanged', level,
-                                         last.remedies.get('values', {}),
-                                         last.remedies.get('initial_values', {}), restart),
-                        _with(state.reason, why))
+            values = last.remedies.get('values', {})
+            initial = last.remedies.get('initial_values', {})
+            stops, note = time_limit_stops(record.attempts), None
+            if stops:
+                values, initial, note = time_limit_values(path, record, calculation, level,
+                                                          values, initial)
+            return make('launch', Launch(system, calc_id, n, 'unchanged', level, values, initial,
+                                         restart),
+                        _with(_with(state.reason, why), note), stops)
         if level >= MAX_LEVEL:
             return make('manual', reason=f'{state.reason} at level {level}, the last of the '
                                          'remedies')

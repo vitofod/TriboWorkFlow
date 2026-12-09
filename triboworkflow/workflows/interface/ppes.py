@@ -146,6 +146,7 @@ from .adhesion import AdhesionStep
 from .adhesion import data_entry as adhesion_data
 from .chain import check_upstream, upstream_done, upstream_entries_done
 from .figures import figure_paths, ppes_figure
+from .magnetization import by_label, table_lines
 from .match import COLLECTION, DEFAULTS, FILTER_KEYS, clear_entries, match_parameters, set_filter
 from .outputs import analysis_stamp, header, place, slab_distance, staged, written_by
 from .pes import ID_KEYS, TRANSFER_FROM
@@ -827,7 +828,7 @@ def figure_path(sdir, kind, site, name):
     return sdir / STEP / f'{STEP}_{kind}_{site}_{name}.png'
 
 
-def ppes_output(system, inputs, curve, now=None, stamp=None):
+def ppes_output(system, inputs, curve, now=None, stamp=None, magnetization=()):
     """Text of ``ppes_<kind>_<site>.output``: parameters, energies of the shifts and fit.
 
     Parameters
@@ -839,6 +840,11 @@ def ppes_output(system, inputs, curve, now=None, stamp=None):
     now : datetime.datetime or None, optional
     stamp : str or None, optional
         ``outputs.analysis_stamp`` of the analysis.
+    magnetization : sequence of str, optional
+        Lines of the magnetization of the calculations of the shifts
+        (``magnetization.table_lines``), written at the end. They are not
+        compared: the magnetization changes with the distance between the
+        slabs.
 
     Returns
     -------
@@ -890,6 +896,7 @@ def ppes_output(system, inputs, curve, now=None, stamp=None):
                   f'l = {l:.8f} angstrom, s0 = {s0:.8f} angstrom',
                   f'#   sigma_g = {written["sigma_g"]:.4g} eV per cell, '
                   f'sigma_l = {written["sigma_l"]:.4g} angstrom']
+    lines += list(magnetization)
     return '\n'.join(lines) + '\n'
 
 
@@ -1089,8 +1096,10 @@ class PpesStep(Step):
                                self._separated(sdir, system, records))
             (output, *figure), stamp = self._exports(run_dir, system, writer.document, inputs)
             with staged([output, *figure]) as partials:
-                partials[output].write_text(ppes_output(system, inputs, curve, stamp=stamp),
-                                            encoding='utf-8')
+                partials[output].write_text(
+                    ppes_output(system, inputs, curve, stamp=stamp,
+                                magnetization=table_lines(by_label(records))),
+                    encoding='utf-8')
                 draw_ppes(curve, *(partials[path] for path in figure), stamp)
                 writer.save()
                 place(partials)

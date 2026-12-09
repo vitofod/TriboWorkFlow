@@ -837,6 +837,12 @@ class ExecutionParams:
         user): the orchestrator submits the others at the next passes, as
         those in the scheduler end. For the queues that limit the jobs of a
         user (e.g. a debug queue). None: no limit.
+    max_walltime : str
+        ``"HH:MM:SS"``, the longest walltime the scheduler gives a job: an
+        attempt relaunched after stopping at its time limit gets twice the
+        walltime of its step for each such stop in a row, never more than
+        this, and never less than the walltime of its step. 24 hours by
+        default.
     analysis : AnalysisParams or None
         Jobscript and submission options of the analyses in a job
         (``ANALYSIS_JOB_STEPS``); None: they use ``jobscript``.
@@ -854,6 +860,7 @@ class ExecutionParams:
     max_seconds_margin: int = 600
     job_report_wait: int = 3600
     max_jobs: int | None = None
+    max_walltime: str = DEFAULT_WALLTIME
     pp_command: str | None = None
     analysis: AnalysisParams | None = None
     pes: StepJobsParams = field(default_factory=StepJobsParams)
@@ -879,6 +886,11 @@ class ExecutionParams:
         _positive(f'{path}.job_report_wait', self.job_report_wait)
         if self.max_jobs is not None:
             _positive(f'{path}.max_jobs', self.max_jobs)
+        value = self.max_walltime
+        if (not isinstance(value, str) or not WALLTIME_FORMAT.fullmatch(value)
+                or walltime_seconds(value) == 0):
+            raise SettingsError(f'{path}.max_walltime', 'give "HH:MM:SS" > 0 (hours may pass 24, '
+                                f'minutes and seconds are below 60), got {value!r}')
         if self.scheduler == 'slurm':
             # The time limit of a job is the walltime of its step: workers and scheduler must
             # agree on it.
@@ -916,6 +928,13 @@ class ExecutionParams:
         """Walltime of the jobs of ``step``, in seconds; ``DEFAULT_WALLTIME`` when not given."""
         value = self.walltime_given(step)
         return walltime_seconds(DEFAULT_WALLTIME if value is None else value)
+
+    def relaunch_walltime(self, step, doublings):
+        """Walltime, in seconds, of an attempt of ``step`` after ``doublings`` stops at the time
+        limit in a row: ``walltime_of(step) * 2 ** doublings``, at most ``max_walltime`` and at
+        least the walltime of the step."""
+        base = self.walltime_of(step)
+        return min(base * 2 ** doublings, max(walltime_seconds(self.max_walltime), base))
 
     def options_of(self, step):
         """Options of the submission of the jobs of ``step``, in the order they are given.

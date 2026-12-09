@@ -441,6 +441,14 @@ def interpolate(inputs, figures=None, stamp=None):
     pes_name = inputs.title
     opened = set(plt.get_fignums())
     printed = io.StringIO()
+    # Before the interpolation, whose time and memory grow with these numbers: a job stopped
+    # during it (its time limit, its memory) shows how large the problem was.
+    positions = sum(len(shifts) for shifts in hs_all.values())
+    replicated = 144 * positions
+    logger.info('%s: interpolation in eV started: %d high-symmetry points, %d positions in the '
+                'cell, at most %d points replicated 6 x 6 around it (a matrix of at most %.1f '
+                'GiB alone)', inputs.name, len(unique_values[0]), positions, replicated,
+                8 * replicated ** 2 / 2 ** 30)
     try:
         with contextlib.redirect_stdout(printed):
             # Obtain PES data in eV and J/m^2 interpolating with RBF

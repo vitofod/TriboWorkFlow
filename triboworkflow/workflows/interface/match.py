@@ -46,10 +46,16 @@ The work goes in this order:
    they are written;
 6. ``MatchStep.analyse`` writes ``match/interface.extxyz`` and
    ``match/interface.json`` in the folder of the system, records the
-   provenance of the five entries and saves the document. Nothing is saved
-   when a part fails. The message of the step gives the slab on top, the
-   attempts, the parameters used and the strain of the two slabs; what the
-   matching code prints goes to the log at debug level.
+   provenance of the five entries, saves the document and writes
+   ``match/match.output`` (``match_output``): the slabs, the parameters
+   requested and used, the cell of each slab, the supercell that the
+   matching paired with the other slab and the strain that the interface
+   gives it (a, b, gamma and area), the interface, the high-symmetry points
+   and the calculations of the PES. Nothing is saved when a part fails. The
+   step is done only when ``match.output`` carries the stamp of the entries
+   saved (``outputs.written_by``). The message of the step gives the slab on
+   top, the attempts, the parameters used and the strain of the two slabs;
+   what the matching code prints goes to the log at debug level.
 
 Where it runs: never in the orchestrator, on the login node
 (``Step.manual_analysis``). The matching of two large slabs takes more CPU time
@@ -81,7 +87,7 @@ shift, ``interface_shifts``). Not ported: ``override`` and ``override_inter_db``
 provenance decides when the step runs again, the document is created only
 when missing as by default in TribChem, A45); the ``is_done`` check on
 ``structure.init.interface`` alone (``MatchStep.done`` checks the five
-entries); the prints. ``decompose_structure`` is called as in TribChem and its
+entries and ``match.output``); the prints. ``decompose_structure`` is called as in TribChem and its
 result is not used.
 """
 
@@ -110,12 +116,15 @@ from triboworkflow.vendored.highput.utils.manipulate_struct import (ManipulateSt
                                                                      recenter_aligned_slabs,
                                                                      slab_to_structure)
 from triboworkflow.vendored.highput.utils.tasktools import get_miller_str, read_default_params
+from triboworkflow.vendored.physics.base.solidstate import get_cell_info
 from triboworkflow.vendored.physics.tribology.highsym import (assign_replicate_points,
                                                                get_interface_hs, get_slab_hs,
                                                                pbc_hs_points,
                                                                remove_equivalent_shifts)
 from triboworkflow.vendored.physics.tribology.interface_matcher import (InterfaceMatcher,
                                                                          flip_slab)
+
+from .outputs import analysis_stamp, header, place, staged, written_by
 
 logger = logging.getLogger(__name__)
 
@@ -144,6 +153,7 @@ POSITION_DECIMALS = 3
 OUTPUT_DIR = 'match'
 INTERFACE_FILE = 'interface.extxyz'
 INTERFACE_JSON = 'interface.json'
+OUTPUT_FILE = 'match.output'
 
 
 @dataclass
@@ -754,10 +764,182 @@ def top_index(matcher, slabs):
     return 0 if same else 1
 
 
+def cell_parameters(lattice):
+    """a and b in angstrom, gamma in degrees and area in angstrom^2 of the plane of a lattice.
+
+    Parameters
+    ----------
+    lattice : pymatgen.core.lattice.Lattice
+        Of a slab or an interface: a and b in the plane of the surface.
+
+    Returns
+    -------
+    tuple of float
+        ``(a, b, gamma, area)``.
+    """
+    area, _ = get_cell_info(lattice.matrix)
+    return float(lattice.a), float(lattice.b), float(lattice.gamma), float(area)
+
+
+def match_cells(match):
+    """Cell, matched supercell and strain of the two slabs of a match, the top one first.
+
+    Parameters
+    ----------
+    match : InterfaceMatch
+
+    Returns
+    -------
+    slabs : list of dict
+        For the top and the bottom slab: ``position`` (``top``, ``bottom``);
+        ``cell`` and ``supercell``, each as ``cell_parameters``; ``cells``,
+        the cells of the slab in its supercell; ``atoms_cell`` and ``atoms``,
+        of the cell and of the supercell; ``weight``, its strain weight;
+        ``strain``, ``{'a', 'b', 'gamma', 'area'}``: a, b and the area in %,
+        gamma in degrees.
+    aligned : bool
+        Whether the two slabs had the same cell already: then the supercell
+        of each slab is its cell and the strain is zero.
+
+    Notes
+    -----
+    The supercell of a slab is the one that the matching paired with the
+    other slab, before the strain. The strain of a, b and gamma is that of
+    ``InterfaceMatcher.get_strain``: the cell of the interface (the average
+    of the two supercells, weighted by the strain weights) against the
+    supercell; the area is compared in the same way, in %.
+    """
+    matcher = match.matcher
+    strain = matcher.get_strain()
+    interface = cell_parameters(matcher.interface.lattice)
+    # Slabs with the same cell: the matching code gives a strain of a and b only, both zero.
+    aligned = not isinstance(strain['top'], dict)
+    slabs = []
+    for key, position, cell_slab, slab, weight in (
+            ('top', 'top', matcher.top_slab, match.top_slab, matcher.top_weight),
+            ('bot', 'bottom', matcher.bot_slab, match.bot_slab, matcher.bot_weight)):
+        cell = cell_parameters(cell_slab.lattice)
+        if aligned:
+            supercell = cell
+            values = {'a': 0.0, 'b': 0.0, 'gamma': 0.0}
+        else:
+            supercell = cell_parameters(getattr(matcher, f'unstrained_{key}_lattice'))
+            values = dict(strain[key])
+        values['area'] = 100 * (interface[3] - supercell[3]) / supercell[3]
+        slabs.append({'position': position, 'cell': cell, 'supercell': supercell,
+                      'cells': int(round(supercell[3] / cell[3])), 'atoms_cell': len(cell_slab),
+                      'atoms': len(slab), 'weight': weight, 'strain': values})
+    return slabs, aligned
+
+
 def _strain(values):
-    if isinstance(values, dict):
-        return f'a {values["a"]:+.3f} %, b {values["b"]:+.3f} %, gamma {values["gamma"]:+.3f} deg'
-    return f'a {values[0]:+.3f} %, b {values[1]:+.3f} %'
+    return (f'a {values["a"]:+.3f} %, b {values["b"]:+.3f} %, gamma {values["gamma"]:+.3f} deg, '
+            f'area {values["area"]:+.3f} %')
+
+
+def _positions(result):
+    # The positions of the cell that the lateral shifts hold (inter_all).
+    cell = result.hs_match.bot_slab.lattice.matrix
+    return {key for shifts in result.hs['inter_all'].values()
+            for key in cell_positions(shifts, cell)}
+
+
+def output_path(sdir):
+    """Text file of the step: ``match/match.output`` in the folder of the system."""
+    return Path(sdir) / OUTPUT_DIR / OUTPUT_FILE
+
+
+def _number(value):
+    # Parameters as the user writes them: integers without decimals, the others to 6 digits.
+    return f'{value:.6g}' if isinstance(value, float) else str(value)
+
+
+def match_output(system, inputs, result, now=None, stamp=None):
+    """Text of ``match.output``: slabs, parameters, cells, strain, interface and points.
+
+    Parameters
+    ----------
+    system : str
+    inputs : MatchInputs
+    result : MatchResult
+    now : datetime.datetime or None, optional
+        Time written in the header; the current local time by default.
+    stamp : str or None, optional
+        ``outputs.analysis_stamp`` of the entries saved.
+
+    Returns
+    -------
+    str
+        Lines starting with ``#`` describe the parameters, the units and the
+        columns; the others are the tables of the cells and of the strain.
+    """
+    slabs = [workflow_slab.slab for workflow_slab in inputs.slabs]
+    top = top_index(result.match.matcher, slabs)
+    order = (top, 1 - top)
+    cells, aligned = match_cells(result.match)
+    requested, used = inputs.inter_params, result.inter_params
+    attempts = result.match.attempts
+    interface = result.match.interface
+    elements = ', '.join(f'{element} {int(amount)}' for element, amount
+                         in interface.composition.get_el_amt_dict().items())
+
+    lines = header('Match of the interface', system, STEP, now, stamp) + [
+        '#', '# Slabs: the one whose formula and Miller indices come first alphabetically is on top']
+    for index, values in zip(order, cells):
+        lines.append(f'#   {values["position"]:<7} slab {index + 1}, id {inputs.params["mid"][index]}, '
+                     f'{_label(slabs[index])}, {values["atoms_cell"]} atoms, strain weight '
+                     f'{_number(values["weight"])}, file {inputs.files[index]}')
+    lines += ['#', f'# Matching parameters, requested and used: match found at attempt {attempts}' + (
+        '' if attempts == 1 else
+        '; max_area, max_length_tol and max_area_ratio_tol multiplied by 1.01 at attempt 2, by '
+        '1.02 at attempt 3 and so on, the factors accumulating')
+        + '; max_angle_tol never enlarged',
+        f'#   {"parameter":<20} {"requested":>14} {"used":>14}']
+    for key in requested:
+        lines.append(f'#   {key:<20} {_number(requested[key]):>14} {_number(used[key]):>14}')
+
+    lines += ['#', '# Cells: a and b in angstrom, gamma in degrees, area in angstrom^2. The supercell of a',
+              '# slab is the one that the matching paired with the other slab, before the strain; the',
+              '# interface has their average cell, weighted by the strain weights.']
+    if aligned:
+        lines.append('# The two slabs have the same cell: no supercell and no strain.')
+    lines.append(f'# {"cell":<17} {"a":>11} {"b":>11} {"gamma":>11} {"area":>12} '
+                 f'{"cells":>6} {"atoms":>6}')
+    for values in cells:
+        for name, key, count, atoms in (('cell', 'cell', 1, 'atoms_cell'),
+                                        ('supercell', 'supercell', values['cells'], 'atoms')):
+            a, b, gamma, area = values[key]
+            lines.append(f'  {values["position"] + "_" + name:<17} {a:>11.6f} {b:>11.6f} '
+                         f'{gamma:>11.6f} {area:>12.6f} {count:>6d} {values[atoms]:>6d}')
+    a, b, gamma, area = cell_parameters(result.match.matcher.interface.lattice)
+    lines += [f'  {"interface":<17} {a:>11.6f} {b:>11.6f} {gamma:>11.6f} {area:>12.6f} '
+              f'{"":>6} {len(interface):>6d}',
+              '#', '# Strain of each slab in the interface: (interface - supercell) / supercell, in %',
+              '# for a, b and the area; interface - supercell, in degrees, for gamma.',
+              f'# {"slab":<17} {"a_%":>11} {"b_%":>11} {"gamma_deg":>11} {"area_%":>12}']
+    for values in cells:
+        s = values['strain']
+        lines.append(f'  {values["position"]:<17} {s["a"]:>+11.4f} {s["b"]:>+11.4f} '
+                     f'{s["gamma"]:>+11.4f} {s["area"]:>+12.4f}')
+
+    positions = _positions(result)
+    lines += ['#', f'# Interface: {len(interface)} atoms ({elements}); vacuum around it '
+                   f'{_number(inputs.start["vacuum"])} angstrom, cell c {interface.lattice.c:.6f} '
+                   f'angstrom; distance between the slabs {_number(used["interface_distance"])} '
+                   f'angstrom',
+              f'# High-symmetry points: {len(result.hs["bot_unique"])} sites on the surface of the '
+              f'bottom slab, {len(result.hs["top_unique"])} on that of the top slab; '
+              f'{len(result.hs["inter_unique"])} lateral shifts of the top slab (inter_unique) at '
+              f'{len(positions)} positions of the cell (inter_all)']
+    if result.unassigned:
+        lines.append(f'# Positions of the cell equivalent to no lateral shift, without an energy in '
+                     f'the PES (x, y in angstrom): '
+                     f'{", ".join(_position(xy) for xy in result.unassigned)}')
+    else:
+        lines.append('# Every position of the cell is equivalent to a lateral shift.')
+    lines.append(f'# Calculations of pw.x: {len(result.hs["inter_unique"])} in pes and as many in '
+                 f'pes_scf, one per lateral shift.')
+    return '\n'.join(lines) + '\n'
 
 
 def describe(inputs, result):
@@ -792,14 +974,12 @@ def describe(inputs, result):
         f'strain weights = {p["strain_weight_1"]}, {p["strain_weight_2"]} '
         f'(slab 1, slab 2)',
     ]
-    strain = result.match.matcher.get_strain()
-    lines.append(f'strain of the top slab: {_strain(strain["top"])}; of the bottom slab: '
-                 f'{_strain(strain["bot"])}')
-    cell = result.hs_match.bot_slab.lattice.matrix
-    positions = {key for shifts in result.hs['inter_all'].values()
-                 for key in cell_positions(shifts, cell)}
+    cells, _ = match_cells(result.match)
+    lines.append(f'strain of the top slab: {_strain(cells[0]["strain"])}; of the bottom slab: '
+                 f'{_strain(cells[1]["strain"])}; interface of {len(result.match.interface)} '
+                 f'atoms')
     lines.append(f'high-symmetry points: {len(result.hs["inter_unique"])} lateral shifts '
-                 f'(inter_unique), at {len(positions)} positions of the cell (inter_all)')
+                 f'(inter_unique), at {len(_positions(result))} positions of the cell (inter_all)')
     return lines
 
 
@@ -848,11 +1028,24 @@ class MatchStep(Step):
     manual_analysis = True
 
     def done(self, run_dir, system):
-        """Whether the five entries are written and current (``match_provenance``)."""
+        """Whether the five entries are done (``entries_done``) and ``match.output`` was
+        written by the matching saved (``outputs.written_by``)."""
+        return self.entries_done(run_dir, system) and \
+            written_by(*self.exports(run_dir, system))
+
+    def entries_done(self, run_dir, system):
+        """Whether the five entries are written and current (``match_provenance``), whatever
+        ``match.output``."""
         sdir = system_dir(run_dir, system)
         document = read_system(sdir)
         expected = match_provenance(_load_run(run_dir))
         return all(is_done(document, entry, expected, sdir) for entry in match_entries())
+
+    def exports(self, run_dir, system):
+        """Files of the matching saved and the stamp each carries: ``(paths, stamp)``."""
+        sdir = system_dir(run_dir, system)
+        provenance = read_system(sdir).provenance(match_entries()[0])
+        return [output_path(sdir)], analysis_stamp(provenance)
 
     def analyse(self, run_dir, system, calculations):
         """Match the slabs, write the files and the entries with their provenance."""
@@ -883,7 +1076,13 @@ class MatchStep(Step):
             provenance = inputs.provenance()
             for entry in match_entries(inputs.start):
                 writer.document.set_provenance(entry, provenance)
-            writer.save()
+            output = output_path(sdir)
+            with staged([output]) as partials:
+                partials[output].write_text(
+                    match_output(system, inputs, result, stamp=analysis_stamp(provenance)),
+                    encoding='utf-8')
+                writer.save()
+                place(partials)
         for line in describe(inputs, result):
             logger.info('%s: %s', system, line)
         if result.unassigned:
@@ -891,5 +1090,6 @@ class MatchStep(Step):
                            'the PES has no energy there (x, y in angstrom): %s', system,
                            len(result.unassigned),
                            ', '.join(_position(xy) for xy in result.unassigned))
-        logger.info('%s: interface written in %s and %s', system,
-                    Path(OUTPUT_DIR) / INTERFACE_FILE, Path(OUTPUT_DIR) / INTERFACE_JSON)
+        logger.info('%s: interface written in %s and %s; cells, strain and points in %s', system,
+                    Path(OUTPUT_DIR) / INTERFACE_FILE, Path(OUTPUT_DIR) / INTERFACE_JSON,
+                    Path(OUTPUT_DIR) / OUTPUT_FILE)

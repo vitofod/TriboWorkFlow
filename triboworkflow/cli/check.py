@@ -25,9 +25,12 @@ path of the field. The advice on the values changed by the relaunches is
 printed as a warning. The walltime and the jobs per group of each step are
 printed; the steps without a walltime in [execution.<step>] (they get
 24:00:00) and, with Slurm, the jobscripts with a --time, which the walltimes
-replace, are printed as warnings. A relative pseudo_dir is printed as a
-warning: pw.x reads it from the directory of each calculation, not from the
-folder of config.toml. The placeholders left in the settings and in the
+replace, are printed as warnings, and so are, with Slurm, the jobscripts
+with an #SBATCH --qos, which holds for every step without a --qos in its
+submit_options. A relative pseudo_dir is printed as a warning: pw.x reads it
+from the directory of each calculation, not from the folder of config.toml.
+A pseudo_dir that exists on this machine and lacks a UPF file of
+[[atomic_species]] is printed as a warning. The placeholders left in the settings and in the
 jobscripts (e.g. <venv>) are listed. Nothing is written.
 
 Example:
@@ -61,13 +64,33 @@ Example:
         else:
             groups = 'not set (give them in [execution.<step>], --groups, or answer in a ' \
                 'terminal)' if execution.groups is None else execution.groups
-            print(f'Execution: scheduler {execution.scheduler}, groups: {groups}')
+            print(f'Execution: scheduler {execution.scheduler}, default groups (of the steps '
+                  f'without their own): {groups}')
             if settings.interface is not None:
                 print_step_jobs(settings)
-        note = pseudo_dir_note(settings)
-        if note is not None:
-            logger.warning('%s', note)
+        for note in (pseudo_dir_note(settings), missing_pseudo_note(settings)):
+            if note is not None:
+                logger.warning('%s', note)
         print_placeholders(settings)
+
+
+def missing_pseudo_note(settings):
+    """Warning on the UPF files of ``[[atomic_species]]`` missing from ``pseudo_dir``, or None.
+
+    Only for an absolute ``pseudo_dir`` that exists on this machine: a run
+    prepared on another computer has its pseudopotentials where it runs, and
+    nothing is said of them here.
+    """
+    key = settings.namelists.key('CONTROL', 'pseudo_dir')
+    value = settings.namelists.CONTROL[key] if key is not None else None
+    if not isinstance(value, str) or not Path(value).is_absolute() or not Path(value).is_dir():
+        return None
+    missing = [species.pseudopotential for species in settings.atomic_species
+               if not (Path(value) / species.pseudopotential).is_file()]
+    if not missing:
+        return None
+    return (f'namelists.CONTROL.{key} = {value!r}: {", ".join(missing)} not found there; pw.x '
+            'stops at the start of every calculation without them')
 
 
 def pseudo_dir_note(settings):

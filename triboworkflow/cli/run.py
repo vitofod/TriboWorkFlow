@@ -35,7 +35,7 @@ from triboworkflow.core.settings import load_settings
 from triboworkflow.core.settings.schema import DEFAULT_WALLTIME, STEPS_WITH_ENGINE
 from triboworkflow.core.store.atomic import read_json
 from triboworkflow.execution.jobs import (analysis_jobscript_path, jobscript_path,
-                                          jobscript_placeholders, walltime_notes)
+                                          jobscript_placeholders, qos_notes, walltime_notes)
 from triboworkflow.execution.manager import JobManager
 from triboworkflow.execution.orchestrator import STATE_FILE, Orchestrator, interface_graph
 from triboworkflow.execution.scheduler import JobScheduler
@@ -122,7 +122,9 @@ def print_step_jobs(settings, groups=None, override=False):
     A walltime not given is printed as the default; the jobs of an analysis
     are always one. The steps without a walltime and, with Slurm, the
     jobscripts whose ``--time`` the walltimes replace are logged as warnings
-    (``jobs.walltime_notes``). ``groups`` and ``override`` are those of
+    (``jobs.walltime_notes``), and so are the jobscripts with a ``--qos``,
+    which holds for the steps without one in their options
+    (``jobs.qos_notes``). ``groups`` and ``override`` are those of
     ``resolve_groups``, applied before printing.
     """
     execution = execution_of(settings)
@@ -140,6 +142,9 @@ def print_step_jobs(settings, groups=None, override=False):
         shown.append(f'{step} {walltime}, {jobs}')
     print('Jobs of the steps: ' + ('; '.join(shown) if shown else 'no step submits jobs'))
     for note in walltime_notes(execution, steps, jobscripts(settings)):
+        logger.warning('%s', note)
+    for note in qos_notes(execution, steps, jobscript_path(settings),
+                          analysis_jobscript_path(settings)):
         logger.warning('%s', note)
 
 
@@ -304,7 +309,8 @@ def build_orchestrator(run_dir, groups=None, steps=None, dry_run=False, step_obj
     objects = dict(step_objects) if step_objects is not None else \
         {name: get_step(name) for name in names}
     manager = JobManager(run_dir, make_scheduler(settings, dry_run), execution.job_report_wait,
-                         submit_options=execution.options_of, max_jobs=execution.max_jobs)
+                         submit_options=execution.options_of, max_jobs=execution.max_jobs,
+                         step_jobs=execution.groups_of)
     return Orchestrator(run_dir, [system_name(settings)], objects, manager, execution,
                         jobscript_path(settings),
                         graph=interface_graph(settings.interface.adhesion.pes),
@@ -349,7 +355,8 @@ def job_manager(run_dir, settings):
     """Job manager of a run, for the actions of the user on its groups."""
     execution = execution_of(settings)
     return JobManager(run_dir, make_scheduler(settings), execution.job_report_wait,
-                      submit_options=execution.options_of, max_jobs=execution.max_jobs)
+                      submit_options=execution.options_of, max_jobs=execution.max_jobs,
+                      step_jobs=execution.groups_of)
 
 
 def submissions(manager):

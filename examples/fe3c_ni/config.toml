@@ -143,7 +143,9 @@ vdw_corr = "none"
 electron_maxstep = 200
 conv_thr = 1.0e-6                  # Ry
 mixing_mode = "local-TF"
-mixing_beta = 0.5                  # Recommended 0.5, at least 0.1. Lowered by the relaunches.
+mixing_beta = 0.5                  # Recommended 0.4, at least 0.1. Lowered by the relaunches of an
+                                   # SCF not converged; 0.3 or less becomes 0.5 in the relaunch
+                                   # after a stop at the time limit.
 
 # mass and pseudopotential can be "auto": read from the ATOMIC_SPECIES of the slab files, when
 # they are inputs or outputs of pw.x (docs/configuration.md). The order of the species is yours.
@@ -205,6 +207,9 @@ job_report_wait = 1200             # Seconds a submitted job may stay unreported
 # max_jobs = 4                     # Most jobs of this run in the scheduler at the same time (a
                                    # queue that limits the jobs of a user, e.g. a debug QoS): the
                                    # others are submitted at the next checks. Default: no limit.
+# max_walltime = "24:00:00"        # Longest walltime of the machine (default): a calculation
+                                   # stopped at its time limit runs again with the walltime of
+                                   # its step doubled (4 h, 8 h, 16 h), never above this.
 
 # The jobs of each step, in a section of its own. walltime: "HH:MM:SS" (hours may pass 24,
 # e.g. "48:00:00"), given to the submission of every job of the step (sbatch --time, qsub
@@ -244,17 +249,18 @@ walltime = "00:30:00"
 groups = 1
 submit_options = ["--qos=boost_qos_dbg"]
 
+# The analyses of a large cell take long: on this interface (480 positions of the PES in the
+# cell, match/match.output) the interpolation of plotpes_scf did not end in the 30 minutes
+# of a debug QoS, and its matrix may reach 36 GiB (docs/interface.md, Cost). Hours, not a
+# debug QoS; lower the walltime once a run has measured it.
 [execution.plotpes]
-walltime = "00:30:00"
-submit_options = ["--qos=boost_qos_dbg"]
+walltime = "04:00:00"
 
 [execution.plotpes_scf]
-walltime = "00:30:00"
-submit_options = ["--qos=boost_qos_dbg"]
+walltime = "04:00:00"
 
 [execution.shear]
-walltime = "00:30:00"
-submit_options = ["--qos=boost_qos_dbg"]
+walltime = "04:00:00"
 
 [execution.match]
 walltime = "00:30:00"

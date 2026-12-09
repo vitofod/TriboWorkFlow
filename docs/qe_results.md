@@ -56,6 +56,8 @@ atomate wrote them for VASP:
 | `output.energy_per_atom` | `output.energy` / `nsites`, eV |
 | `output.forces` | total force on every atom, eV/Å, as printed (fixed components included); only when printed |
 | `output.stress` | stress tensor, kbar, with the sign pw.x prints (the one of VASP); only when printed |
+| `output.total_magnetization` | total magnetization of the cell, Bohr magnetons, of the last SCF cycle; only for a spin-polarized (collinear) calculation |
+| `output.absolute_magnetization` | absolute magnetization of the cell, Bohr magnetons; likewise |
 
 - **Energy.** `Final energy` in a `relax`, the last `!    total energy` in
   a `scf`: the total energy of pw.x, smearing term included (`F = E − TS`),
@@ -66,6 +68,12 @@ atomate wrote them for VASP:
   of the input, with the final positions of a `relax` or those of the input
   of a `scf`, not moved into the cell. `magmom` (an initial moment of the
   input) is left out: atomate put final moments there, which are not read.
+- **Magnetization.** `total magnetization = <M> Bohr mag/cell` and
+  `absolute magnetization = …`, the last of the last SCF cycle. They are
+  not keys of atomate's documents: they stay in the record, are not written
+  in `system.json`, and the interface steps compare them among the
+  calculations they combine ([interface.md](interface.md), *Magnetization*).
+  A line in another form (three components, noncollinear) is not read.
 - **Keys of VASP only** (`bandgap`, `cbm`, `vbm`, `is_gap_direct`,
   `input.pseudo_potential`) are not written; the workflow code reads them as
   null, as any missing key.

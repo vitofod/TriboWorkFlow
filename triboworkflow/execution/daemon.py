@@ -47,9 +47,11 @@ the passes are over; the background process only waits between passes. The
 login nodes of some HPC machines stop a process that has used a given CPU
 time (on Leonardo 600 s, ``ulimit -t``): so each pass has the whole limit,
 the background process lasts, and a pass stopped by a signal leaves a line
-in the log. The next pass completes it, as after any interruption; after
-``MAX_PASSES_KILLED`` such passes in a row the orchestrator stops, since the
-limit is then too low for a pass.
+in the log. The next pass completes it, as after any interruption. A pass
+whose process ends with an error is treated the same way: the error may be
+transient (an input/output error when the process starts). After
+``MAX_PASSES_KILLED`` failed passes in a row the orchestrator stops, since
+the limit is then too low for a pass, or the error is not transient.
 
 The handler of SIGTERM only records the request (``StopRequest``). Python
 runs it in the main thread between two instructions, also while that thread
@@ -101,7 +103,8 @@ START_TIMEOUT = 600.0
 STOP_STEP = 0.2
 # Exit codes of the process of a pass: passes to go on, passes over.
 PASS_GOES_ON, PASS_OVER = 0, 3
-# Passes stopped by a signal in a row after which the orchestrator stops.
+# Passes failed in a row (stopped by a signal or ended with an error) after which the
+# orchestrator stops.
 MAX_PASSES_KILLED = 2
 
 
@@ -447,38 +450,45 @@ def pass_in_child(run_dir, factory, factory_args=(), python=None):
     -------
     callable
         ``one_pass(n)`` → whether the passes are over, for
-        ``Orchestrator.run``. A pass stopped by a signal is logged and the
-        passes go on.
+        ``Orchestrator.run``. A pass stopped by a signal, or whose process
+        ends with another code than those of a pass (e.g. a ``BrokenPipeError``
+        when it starts), is logged and the passes go on: the next
+        pass completes it, as after any interruption.
 
     Raises
     ------
     DaemonError
-        From ``one_pass``: if the process of a pass ends with an error, or
-        ``MAX_PASSES_KILLED`` passes in a row are stopped by a signal.
+        From ``one_pass``: if ``MAX_PASSES_KILLED`` passes in a row fail so.
     """
-    killed = []
+    failed = []
 
     def one_pass(n):
         code = subprocess.call([python or sys.executable, '-m', MODULE, 'pass', str(run_dir),
                                 factory, str(n), *map(str, factory_args)],
                                stdin=subprocess.DEVNULL, cwd=run_dir)
         if code in (PASS_GOES_ON, PASS_OVER):
-            killed.clear()
+            failed.clear()
             return code == PASS_OVER
+        failed.append((n, code))
         if code >= 0:
-            raise DaemonError(f'pass {n} ended with code {code}: see the lines above in the log')
-        killed.append(n)
-        try:
-            name = signal.Signals(-code).name
-        except ValueError:
-            name = str(-code)
-        logger.error('Pass %d: its process was stopped by the signal %s (on a login node, '
-                     'likely its limit of CPU time, "ulimit -t"); the next pass completes it',
-                     n, name)
-        if len(killed) >= MAX_PASSES_KILLED:
-            raise DaemonError(f'passes {", ".join(map(str, killed))} stopped by a signal in a '
-                              'row: the orchestrator stops. Is the limit of CPU time of the '
-                              'login node ("ulimit -t") too low for a pass?')
+            logger.error('Pass %d: its process ended with code %d (see the lines above); the '
+                         'next pass completes it', n, code)
+        else:
+            try:
+                name = signal.Signals(-code).name
+            except ValueError:
+                name = str(-code)
+            logger.error('Pass %d: its process was stopped by the signal %s (on a login node, '
+                         'likely its limit of CPU time, "ulimit -t"); the next pass completes '
+                         'it', n, name)
+        if len(failed) >= MAX_PASSES_KILLED:
+            passes = ', '.join(str(m) for m, _ in failed)
+            if all(c < 0 for _, c in failed):
+                raise DaemonError(f'passes {passes} stopped by a signal in a row: the '
+                                  'orchestrator stops. Is the limit of CPU time of the login '
+                                  'node ("ulimit -t") too low for a pass?')
+            raise DaemonError(f'passes {passes} failed in a row (ended with an error or stopped '
+                              'by a signal): the orchestrator stops; see their lines in the log')
         return False
 
     return one_pass

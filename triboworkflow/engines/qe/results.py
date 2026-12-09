@@ -13,18 +13,29 @@ Results
 The results have the keys and the units of the task documents that the
 workflow code reads, as atomate wrote them for VASP:
 
-==========================  ==================================================================
-Key                         Value
-==========================  ==================================================================
-``nsites``                  number of atoms
-``input.structure``         structure of the input, as a pymatgen ``Structure`` dict
-``output.structure``        final structure, as a pymatgen ``Structure`` dict, in angstrom
-``output.density``          density of the final structure, in g/cm^3
-``output.energy``           total energy, in eV
-``output.energy_per_atom``  ``output.energy`` divided by ``nsites``, in eV
-``output.forces``           total force on every atom, in eV/angstrom; only when printed
-``output.stress``           stress tensor, in kbar, with the sign pw.x prints; only when printed
-==========================  ==================================================================
+=================================  ===========================================================
+Key                                Value
+=================================  ===========================================================
+``nsites``                         number of atoms
+``input.structure``                structure of the input, as a pymatgen ``Structure`` dict
+``output.structure``               final structure, as a pymatgen ``Structure`` dict, in
+                                   angstrom
+``output.density``                 density of the final structure, in g/cm^3
+``output.energy``                  total energy, in eV
+``output.energy_per_atom``         ``output.energy`` divided by ``nsites``, in eV
+``output.forces``                  total force on every atom, in eV/angstrom; only when
+                                   printed
+``output.stress``                  stress tensor, in kbar, with the sign pw.x prints; only
+                                   when printed
+``output.total_magnetization``     total magnetization of the cell, in Bohr magnetons; only
+                                   for a spin-polarized calculation (collinear)
+``output.absolute_magnetization``  absolute magnetization of the cell, in Bohr magnetons;
+                                   likewise
+=================================  ===========================================================
+
+The two magnetizations are not keys of atomate's documents: the vendored code
+does not read them. The analyses of the interface compare them among the
+calculations they combine (``workflows.interface.magnetization``).
 
 The energy is ``Final energy`` in a ``relax``, the last ``!    total
 energy`` in a ``scf``: the total energy pw.x prints, smearing term included,
@@ -104,7 +115,13 @@ Line                                               Value
 ``Final energy = <E> Ry``                          energy at the end of the optimization
 ``Begin final coordinates`` ...                    final positions of a relaxation, in angstrom
 ``End final coordinates``
+``total magnetization = <M> Bohr mag/cell``        total magnetization of the last SCF cycle
+``absolute magnetization = <M> Bohr mag/cell``     absolute magnetization of the last SCF cycle
 =================================================  ===============================================
+
+The magnetizations are read in the collinear form, one value; pw.x prints
+them only for a spin-polarized calculation. A line in another form (three
+components, noncollinear) gives None, like a line not printed.
 
 The energy, the forces and the stress are those of the last SCF cycle of the
 run, i.e. printed after its last ``Self-consistent Calculation`` line. The
@@ -144,8 +161,9 @@ Unlike Xsorb:
 - the values stay in the units pw.x prints them; Xsorb converts them with
   the constants of ``ase.io.espresso`` (CODATA 2006) and changes the sign of
   the stress to the convention of ASE;
-- ``Final energy``, the species table and the checksums are read; Xsorb
-  reads magnetic moments, Fermi energy, k-points and bands, not read here;
+- ``Final energy``, the species table, the checksums and the total and
+  absolute magnetization are read; Xsorb reads the magnetic moments of the
+  atoms, Fermi energy, k-points and bands, not read here;
 - the final positions are read only in angstrom, the unit of the inputs of
   this package, and only from a block that is closed;
 - every block must have exactly one line per atom, numbered in order, and
@@ -205,6 +223,9 @@ _FORCES = 'Forces acting on atoms'
 _STRESS = 'total   stress'
 _ATOMIC_POSITIONS = 'ATOMIC_POSITIONS'
 _CELL_PARAMETERS = 'CELL_PARAMETERS'
+_TOTAL_MAGNETIZATION = 'total magnetization'
+_ABSOLUTE_MAGNETIZATION = 'absolute magnetization'
+_MAGNETIZATION = re.compile(r'=\s*(\S+)\s+Bohr mag/cell\s*$')
 
 # Half of the last digit printed (QE 7.1, 7.2): celldm(1) and the cell, the
 # positions in units of alat, the "!" line, "Final energy"; and of the
@@ -293,6 +314,9 @@ class PwValues:
     final_if_pos : tuple or None
         Flags printed after each final position (0 fixed, 1 free), a tuple of
         three integers, or None for an atom printed without flags.
+    total_magnetization, absolute_magnetization : float or None
+        Of the last SCF cycle, in Bohr magnetons per cell; None when not
+        printed (no spin polarization) or not in the collinear form.
     """
 
     calculation: str
@@ -311,6 +335,8 @@ class PwValues:
     final_labels: tuple | None = None
     final_positions: tuple | None = None
     final_if_pos: tuple | None = None
+    total_magnetization: float | None = None
+    absolute_magnetization: float | None = None
 
 
 def _number(text, what):
@@ -344,6 +370,16 @@ def _energy(line, what):
     if len(words) != 2 or words[1] != 'Ry':
         raise PwOutputError(f'"{line.strip()}": not "<name> = <value> Ry"')
     return _number(words[0], what)
+
+
+def _magnetization(cycle, marker):
+    """Last ``<marker> = <M> Bohr mag/cell`` of the cycle, in Bohr magnetons, or None.
+
+    None also for a line in another form (three components, noncollinear).
+    """
+    index = _last_index(cycle, marker)
+    match = None if index is None else _MAGNETIZATION.search(cycle[index])
+    return None if match is None else _number(match.group(1), marker)
 
 
 def _axes(run):
@@ -527,7 +563,9 @@ def pw_values(text, calculation):
     cycle = run[scf:] if scf is not None else []
     energy_line = _last_index(cycle, _TOTAL_ENERGY)
     energy = None if energy_line is None else _energy(cycle[energy_line], 'total energy')
-    values = dict(energy=energy, forces=_forces(cycle, nat), stress=_stress(cycle))
+    values = dict(energy=energy, forces=_forces(cycle, nat), stress=_stress(cycle),
+                  total_magnetization=_magnetization(cycle, _TOTAL_MAGNETIZATION),
+                  absolute_magnetization=_magnetization(cycle, _ABSOLUTE_MAGNETIZATION))
     if calculation == 'relax':
         final_line = _last_index(cycle, _FINAL_ENERGY)
         values['final_energy'] = (None if final_line is None
@@ -754,6 +792,9 @@ def results_of(values, structure):
         output['forces'] = (np.asarray(values.forces) * (RY_TO_EV / BOHR_TO_ANGSTROM)).tolist()
     if values.stress is not None:
         output['stress'] = (np.asarray(values.stress) * RY_KBAR).tolist()
+    for key in ('total_magnetization', 'absolute_magnetization'):
+        if getattr(values, key) is not None:
+            output[key] = getattr(values, key)
     results = {'nsites': nsites, 'input': {'structure': structure.as_dict()}, 'output': output}
     return jsanitize(results, strict=False), final
 

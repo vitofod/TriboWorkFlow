@@ -383,6 +383,62 @@ def check_spin(rep):
                          f'{len(rep.records)} inputs: not spin-polarized')
 
 
+def check_magnetization(rep):
+    """The magnetizations of the calculations that each analysis combines, and of the interfaces
+    of one geometry in different steps (``workflows.interface.magnetization``).
+
+    The interface relaxed by the adhesion at a site, the shift 0 of the PPES at that site and the
+    interface of the charge displacement there have the same atoms at the same positions: their
+    magnetizations must agree. A record written before the magnetizations were read takes them
+    from its ``output.pwo``. A disagreement is a ``note``: physics, not files.
+    """
+    from triboworkflow.engines.qe.results import read_pw_values
+    from triboworkflow.workflows.interface.magnetization import (interface_problems,
+                                                                 magnetizations, spread_problems)
+
+    def of(calc_id, record):
+        pair = magnetizations(record)
+        output = rep.path(calc_id) / 'output.pwo'
+        if pair == (None, None) and output.is_file():
+            values = read_pw_values(output, 'scf')
+            pair = (values.total_magnetization, values.absolute_magnetization)
+        return pair
+
+    steps = {}
+    for calc_id, record in rep.records.items():
+        if record.is_complete and record.step in ('pes', 'pes_scf', 'adhesion', 'ppes', 'charge'):
+            steps.setdefault(record.step, {})[record.label] = of(calc_id, record)
+    if not any(None not in pair for values in steps.values() for pair in values.values()):
+        rep.findings.add('not observed', 'magnetization', 'no complete spin-polarized calculation')
+        return
+    problems = []
+    for step in ('pes', 'pes_scf'):
+        problems += [f'{step}: {p}' for p in spread_problems(steps.get(step, {}))]
+    adhesion = steps.get('adhesion', {})
+    interfaces = [name for name in ('interface_min', 'interface_max') if name in adhesion]
+    if interfaces and {'bot_slab', 'top_slab'} <= set(adhesion):
+        problems += [f'adhesion: {p}' for p in interface_problems(adhesion, interfaces)]
+    charge = {}
+    for label, pair in steps.get('charge', {}).items():
+        for part in ('interface', 'bot_slab', 'top_slab'):
+            if label.endswith(f'_{part}'):
+                charge.setdefault(label[:-len(part) - 1], {})[part] = pair
+    for site, parts in charge.items():
+        if len(parts) == 3:
+            problems += [f'charge {site}: {p}' for p in interface_problems(parts, ('interface',))]
+    for site, name in (('min_site', 'interface_min'), ('max_site', 'interface_max')):
+        same = {f'adhesion {name}': adhesion.get(name),
+                f'ppes {site}_0.0': steps.get('ppes', {}).get(f'{site}_0.0'),
+                f'charge {site}': charge.get(site, {}).get('interface')}
+        same = {key: pair for key, pair in same.items() if pair is not None}
+        problems += [f'same geometry at {site}: {p}' for p in spread_problems(same)]
+    if problems:
+        rep.findings.add('note', 'magnetization', '; '.join(problems))
+    else:
+        counts = ', '.join(f'{step} {len(values)}' for step, values in steps.items())
+        rep.findings.add('ok', 'magnetization', f'the calculations combined agree ({counts})')
+
+
 def check_match_job(rep):
     """The job of the matching: its outcome and, with ``--sacct``, its time and memory."""
     verdict, text, _ = _analysis_job(rep, 'match')
@@ -1120,6 +1176,7 @@ def make_report(run_dir, sacct=None):
     _run(rep, 'steps', check_steps)
     _run(rep, 'calculations', check_calculations)
     _run(rep, 'spin', check_spin)
+    _run(rep, 'magnetization', check_magnetization)
     _run(rep, 'slabs', check_slabs)
     if 'match' in rep.steps:
         _run(rep, 'match job', check_match_job)

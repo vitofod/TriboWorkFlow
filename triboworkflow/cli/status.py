@@ -37,6 +37,7 @@ Example:
     def run(self, args, run_dir, settings):
         from triboworkflow.core.store import read_record
         from triboworkflow.execution import daemon
+        from triboworkflow.execution.archive import read_claim
         from triboworkflow.execution.layout import CLAIM_FILE, calc_dir, system_dir
         from triboworkflow.execution.lock import holder
         from triboworkflow.execution.orchestrator import Step
@@ -106,9 +107,16 @@ Example:
                     except (OSError, ValueError) as error:
                         print(f'  {calc_id:<24} record not read: {error}')
                         continue
-                    claimed = (calc_dir(run_dir, system, calc_id) / CLAIM_FILE).exists()
+                    path = calc_dir(run_dir, system, calc_id) / CLAIM_FILE
+                    claimed = path.exists()
                     if record.attempts or claimed:
-                        state = record.status.summary
+                        claim = read_claim(path) if claimed else None
+                        job_id = (claim or {}).get('job_id') if claimed else \
+                            record.attempts[-1].job_id
+                        state = '; '.join(filter(None, [
+                            record.status.summary, _job(job_id, registry),
+                            None if claimed else _next_groups(
+                                reconciler.listing(system, calc_id, len(record.attempts) + 1))]))
                     else:
                         state = _not_started(reconciler.calculation(system, calc_id))
                     print(f'  {calc_id:<24} {state}')
@@ -135,6 +143,26 @@ def resolve_hint(run_dir, name, registry):
                 f'resolve-submission {name} --job-id ID" for each')
     return (f'look for the job in the queue, then "triboworkflow resolve-submission {name} '
             '--job-id ID" or "--no-job"')
+
+
+def _job(job_id, registry):
+    """Group, job and state of the job of the last attempt (or of the claim), in words.
+
+    The group is the one of the job in the registry, ``jobs/<group>/`` where
+    the scheduler wrote its logs; the state is the last one the scheduler
+    gave, as it printed it. None without a job (a worker run by hand).
+    """
+    if job_id is None:
+        return None
+    job = registry.get(str(job_id))
+    if job is None:
+        return f'job {job_id} (not in the registry of the run)'
+    return f'group {job["group"]}, job {job_id} {job["state"] or "not reported yet"}'
+
+
+def _next_groups(groups):
+    """The groups that list the next attempt of a calculation, in words, or None."""
+    return f'next attempt in group {", ".join(groups)}' if groups else None
 
 
 def _not_started(state):

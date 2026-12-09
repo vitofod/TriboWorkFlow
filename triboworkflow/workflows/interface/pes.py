@@ -48,7 +48,9 @@ one energy model. It writes, in the entry ``<name>`` of the document:
   energy;
 
 and the final structures of the two points in ``structure.opt.<name>.min``
-and ``.max``. Before these writes the three entries, when present, are
+and ``.max``. When the points are spin-polarized and their magnetizations
+disagree (``magnetization.spread_problems``), a warning follows the message
+of the step; the entries are written as computed. Before these writes the three entries, when present, are
 emptied: the writes merge the new data into the old ones key by key, and the
 points of an earlier interface would stay in ``data``. The entries of the
 other PES and those of ``match`` are not touched. Each entry written
@@ -115,6 +117,7 @@ from triboworkflow.vendored.physics.base.solidstate import get_cell_info
 from triboworkflow.vendored.physics.base.units import Converter
 
 from .chain import upstream_done
+from .magnetization import by_label, spread_problems, warning
 from .match import (COLLECTION, DEFAULTS, FILTER_KEYS, clear_entries, match_parameters,
                     match_provenance, set_filter)
 
@@ -708,6 +711,9 @@ class PesStep(Step):
             writer.save()
         for line in describe(inputs, values):
             logger.info('%s: %s', system, line)
+        problems = spread_problems(by_label(records))
+        if problems:
+            logger.warning('%s', warning(system, self.name, problems))
 
     def inputs(self, run_dir, system):
         """``pes_inputs`` of the step, from the settings of the run."""

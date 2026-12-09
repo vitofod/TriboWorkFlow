@@ -6,7 +6,7 @@
 #SBATCH --gres=gpu:1
 #SBATCH -A <nome_progetto> 
 #SBATCH -p boost_usr_prod      # partizione
-#SBATCH --qos=boost_qos_dbg    # commentare se non si vuole fare il debug
+##SBATCH --qos=boost_qos_dbg   # a QoS here holds for every analysis: give a debug QoS in the submit_options of the steps instead
 #SBATCH --job-name=<nome_job>
 #SBATCH --output=job.%j.out
 #SBATCH --error=job.%j.err

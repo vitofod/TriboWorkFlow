@@ -189,6 +189,13 @@ class JobManager:
         running (``max_jobs`` of ``[execution]``): ``submit`` leaves the others
         for a later call. A submission of outcome not known takes a place
         until it is resolved. None: no limit.
+    step_jobs : callable or None, optional
+        Function of the name of a step that gives the most jobs of its
+        calculations in the scheduler at the same time, or None for no limit
+        (``ExecutionParams.groups_of``: the workers asked for the step). The
+        groups of a step written later, as those of the relaunches, wait as
+        with ``max_jobs`` until jobs of the step end; the groups of an
+        analysis are not limited. No limit by default.
 
     Attributes
     ----------
@@ -213,7 +220,7 @@ class JobManager:
     """
 
     def __init__(self, run_dir, scheduler, report_wait, now=None, submit_options=None,
-                 max_jobs=None):
+                 max_jobs=None, step_jobs=None):
         if type(report_wait) is not int or report_wait <= 0:
             raise JobManagerError(f'report_wait: {report_wait!r} is not an integer > 0')
         if max_jobs is not None and (type(max_jobs) is not int or max_jobs <= 0):
@@ -223,6 +230,7 @@ class JobManager:
         self.report_wait = report_wait
         self.max_jobs = max_jobs
         self._submit_options = submit_options or (lambda step: [])
+        self._step_jobs = step_jobs or (lambda step: None)
         self.path = self.run_dir / JOBS_REGISTRY_FILE
         self._now = now or _local_now
         self.registry = self._load()
@@ -623,6 +631,8 @@ class JobManager:
         """
         submitted = []
         dry = 0  # jobs of a dry run, which the registry does not hold
+        dry_of_step = {}
+        steps = {}  # step and system of the groups of calculations, read once
         for name, group in self.groups.items():
             missing = self.missing_jobs(name)
             if (name in skip or group['refused'] is not None or group['unknown'] or missing == 0
@@ -640,6 +650,17 @@ class JobManager:
                     continue
                 missing = min(missing, room)
             path = job_dir(self.run_dir, name)
+            step = self._calculations_step(name, steps)
+            limit = None if step is None else self._step_jobs(step[0])
+            if limit is not None:
+                step_room = max(limit - self.step_jobs_in_queue(step, steps)
+                                - dry_of_step.get(step, 0), 0)
+                if step_room == 0:
+                    logger.info('Group %s: %d jobs wait to be submitted, %d jobs of %s/%s '
+                                'already in the scheduler (groups of the step)', name, missing,
+                                limit, step[1], step[0])
+                    continue
+                missing = min(missing, step_room)
             try:
                 job_ids = submit_jobs(path, self.scheduler, missing, self._stamp,
                                       self._submit_options(group_step(path)[0]))
@@ -657,6 +678,8 @@ class JobManager:
             for job_id in job_ids:
                 if job_id is None:  # a dry run
                     dry += 1
+                    if step is not None:
+                        dry_of_step[step] = dry_of_step.get(step, 0) + 1
                 else:
                     self._add_job(job_id, name)
                     submitted.append(job_id)
@@ -672,6 +695,26 @@ class JobManager:
         """
         return (sum(1 for job in self.jobs.values() if job['active'] is not False)
                 + sum(len(group['unknown']) for group in self.groups.values()))
+
+    def _calculations_step(self, name, steps):
+        """``(step, system)`` of a group of calculations, None for the group of an analysis.
+
+        ``steps`` keeps what was read, by group, for the next calls of one ``submit``.
+        """
+        if name not in steps:
+            path = job_dir(self.run_dir, name)
+            steps[name] = None if is_analysis(path) else group_step(path)
+        return steps[name]
+
+    def step_jobs_in_queue(self, step, steps=None):
+        """Places taken in the scheduler by the jobs of the calculations of a step, for the
+        limit of its ``groups``: counted as ``jobs_in_queue``, on the groups of calculations
+        whose ``(step, system)`` is ``step``."""
+        steps = {} if steps is None else steps
+        return (sum(1 for job in self.jobs.values() if job['active'] is not False
+                    and self._calculations_step(job['group'], steps) == step)
+                + sum(len(group['unknown']) for name, group in self.groups.items()
+                      if group['unknown'] and self._calculations_step(name, steps) == step))
 
     # --- status ----------------------------------------------------------------
 

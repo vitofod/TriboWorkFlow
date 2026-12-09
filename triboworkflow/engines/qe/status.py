@@ -151,6 +151,17 @@ _PARALLEL = ('Number of MPI processes:', 'Parallel version (MPI), running on', '
              'R & G space division:', 'wavefunctions fft division:', 'FFT bands division:')
 
 
+# Errors of pw.x left to the user, with an advice: the routine, the beginning of the message
+# and the advice. The values to change are a choice of physics, never made by the workflow.
+ERROR_ADVICE = (
+    ('c_bands', 'too many bands are not converged',
+     'the diagonalization of the bands did not converge, which happens with slabs whose SCF '
+     'converges with difficulty; a larger smearing (degauss) and more bands (nbnd), in '
+     '[namelists.SYSTEM] of config.toml, often help: choose the values, then '
+     '"prepare <step> --replace"'),
+)
+
+
 class PwOutputError(ValueError):
     """Text that is not a pw.x output this module can read."""
 
@@ -293,6 +304,25 @@ class PwStatus:
     def version_validated(self):
         """True when the version is one checked on real outputs."""
         return _release(self.version) in VALIDATED_VERSIONS
+
+
+def error_advice(error):
+    """Advice to the user for an error of pw.x that the workflow does not handle, or None.
+
+    Parameters
+    ----------
+    error : PwError
+
+    Returns
+    -------
+    str or None
+        The advice of ``ERROR_ADVICE`` whose routine is that of the error and
+        whose message begins the message of the error.
+    """
+    for routine, message, advice in ERROR_ADVICE:
+        if error.routine == routine and error.message.startswith(message):
+            return advice
+    return None
 
 
 def version_warning(version):

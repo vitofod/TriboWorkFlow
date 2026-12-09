@@ -62,7 +62,10 @@ the kind of adhesion and ``<data>`` the entry ``data`` (``data.short`` with
 - the text file ``adhesion/adhesion_<kind>.output`` in the folder of the
   system (``adhesion_output``): the energies of the four calculations, the
   adhesion energy, the work of separation and the distance between the
-  slabs at the two sites, and the corrugation. It is renamed into place once
+  slabs at the two sites, the corrugation and, for spin-polarized
+  calculations, their magnetizations; when these disagree
+  (``magnetization.interface_problems``) the file and a warning of the step
+  say so, and the results are written as computed. It is renamed into place once
   the entries are saved, and the step is done only with it carrying the
   stamp of the provenance saved (``outputs``).
 
@@ -125,6 +128,7 @@ from triboworkflow.vendored.physics.base.solidstate import get_cell_info
 from triboworkflow.vendored.physics.base.units import Converter
 
 from .chain import upstream_done, upstream_entries_done
+from .magnetization import by_label, interface_problems, table_lines, warning
 from .match import (COLLECTION, DEFAULTS, FILTER_KEYS, match_parameters, match_provenance,
                     set_filter)
 from .outputs import analysis_stamp, header, place, slab_distance, staged, written_by
@@ -745,7 +749,7 @@ def output_path(sdir, kind):
     return sdir / STEP / f'{STEP}_{kind}.output'
 
 
-def adhesion_output(system, inputs, document, sites, now=None, stamp=None):
+def adhesion_output(system, inputs, document, sites, now=None, stamp=None, magnetization=()):
     """Text of ``adhesion_<kind>.output``: parameters, energies, adhesion and distances.
 
     Parameters
@@ -760,6 +764,9 @@ def adhesion_output(system, inputs, document, sites, now=None, stamp=None):
         Time written in the header; the current local time by default.
     stamp : str or None, optional
         ``outputs.analysis_stamp`` of the analysis.
+    magnetization : sequence of str, optional
+        Lines of the magnetization of the four calculations
+        (``magnetization.table_lines``), written at the end.
 
     Returns
     -------
@@ -797,6 +804,7 @@ def adhesion_output(system, inputs, document, sites, now=None, stamp=None):
                      f'{"nan" if distance is None else f"{distance:.6f}":>11}')
     lines += ['#', f'# Corrugation (highest site minus lowest site): '
                    f'{values["corrugation_ev"]:.8f} eV, {values["corrugation_jm2"]:.8f} J/m^2']
+    lines += list(magnetization)
     return '\n'.join(lines) + '\n'
 
 
@@ -920,15 +928,21 @@ class AdhesionStep(Step):
                 writer.document.set_provenance(entry, provenance)
             sites = tuple(writer.document.get((inputs.pes, 'energy', name))
                           for name in ('min_site', 'max_site'))
+            moments = by_label(records)
+            problems = interface_problems(moments, ('interface_min', 'interface_max'))
             output = output_path(sdir, inputs.type)
             stamp = analysis_stamp(provenance)
             with staged([output]) as partials:
-                partials[output].write_text(adhesion_output(system, inputs, writer.document,
-                                                            sites, stamp=stamp), encoding='utf-8')
+                partials[output].write_text(
+                    adhesion_output(system, inputs, writer.document, sites, stamp=stamp,
+                                    magnetization=table_lines(moments, problems)),
+                    encoding='utf-8')
                 writer.save()
                 place(partials)
         for line in describe(inputs, adhesion, sites):
             logger.info('%s: %s', system, line)
+        if problems:
+            logger.warning('%s', warning(system, self.name, problems))
         logger.info('%s: table of the adhesion in %s', system, output)
 
     def inputs(self, run_dir, system):

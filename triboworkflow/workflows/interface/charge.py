@@ -134,6 +134,7 @@ from triboworkflow.vendored.physics.electronics.charge.chgcar_integrator import 
 from .adhesion import AdhesionStep
 from .chain import check_upstream, upstream_done, upstream_entries_done
 from .figures import charge_figure, figure_paths
+from .magnetization import interface_problems, magnetizations, table_lines, warning
 from .match import COLLECTION, DEFAULTS, FILTER_KEYS, match_parameters, set_filter
 from .outputs import analysis_stamp, header, place, staged, write_cube, written_by
 from .pes import ID_KEYS, TRANSFER_FROM
@@ -729,7 +730,8 @@ def file_stem(sdir, kind, site, name):
     return sdir / STEP / f'{STEP}_{kind}_{site}_{name}'
 
 
-def charge_output(system, inputs, document, values, region, now=None, stamp=None):
+def charge_output(system, inputs, document, values, region, now=None, stamp=None,
+                  magnetization=()):
     """Text of ``charge_<kind>_<site>.output``: parameters, integrals and the curves along z.
 
     Parameters
@@ -745,6 +747,9 @@ def charge_output(system, inputs, document, values, region, now=None, stamp=None
     now : datetime.datetime or None, optional
     stamp : str or None, optional
         ``outputs.analysis_stamp`` of the analysis.
+    magnetization : sequence of str, optional
+        Lines of the magnetization of the three calculations
+        (``magnetization.table_lines``), written before the curves.
 
     Returns
     -------
@@ -781,6 +786,7 @@ def charge_output(system, inputs, document, values, region, now=None, stamp=None
         f'width {z_values["interface"]["width"]:.6f} angstrom',
         f'#   whole cell:               {z_values["all"]["integral"]:.8g} e/angstrom^3, '
         f'width {z_values["all"]["width"]:.6f} angstrom',
+        *magnetization,
         '#', f'# One row per point of the grid along {axis}, contact plane at 0:',
         f'#   {axis}              angstrom',
         '#   rho_interface  planar average of the density of the interface, e/angstrom^3',
@@ -982,15 +988,21 @@ class ChargeStep(Step):
             stem = file_stem(sdir, inputs.type, inputs.site, name)
             files = self._files(sdir, inputs.type, inputs.site, name)
             output, stamp = files[0], analysis_stamp(provenance)
+            # The records are in the order of LABELS: interface, bot_slab, top_slab.
+            moments = {label: magnetizations(record) for label, record in zip(LABELS, records)}
+            problems = interface_problems(moments, ('interface',))
             with staged(files) as partials:
                 partials[output].write_text(
-                    charge_output(system, inputs, writer.document, values, region, stamp=stamp),
+                    charge_output(system, inputs, writer.document, values, region, stamp=stamp,
+                                  magnetization=table_lines(moments, problems)),
                     encoding='utf-8')
                 write_charge_files(stem, partials, inputs, chgcars, values, region, stamp)
                 writer.save()
                 place(partials)
         for line in describe(inputs, values):
             logger.info('%s: %s', system, line)
+        if problems:
+            logger.warning('%s', warning(system, self.name, problems))
         logger.info('%s: table in %s; figure and cube file in %s/', system, output.name,
                     output.parent)
 

@@ -38,6 +38,39 @@ interruption between the save and the renaming, or with a file left by
 another analysis (other settings, other results, a file copied by hand),
 the step is not done and is analysed again.
 
+**Magnetization.** A spin-polarized calculation may converge to one of
+several magnetic states (the moments of one slab reversed, a different order
+near the contact), with different energies; the analyses subtract energies
+that must describe one state. The workflow does not choose the state, which
+is a choice of physics (`starting_magnetization`, the moments of the atoms,
+the mixing): it compares the total and the absolute magnetization of the
+calculations an analysis combines (`output.total_magnetization` and
+`output.absolute_magnetization` of the records, [qe_results.md](qe_results.md))
+and warns when they disagree. The results are written as computed.
+
+| Step | Compared |
+|---|---|
+| `pes`, `pes_scf` | the points among themselves: the smallest and the largest \|total\| and absolute magnetization |
+| `adhesion` | the two interfaces among themselves; each interface against its two slabs: its absolute magnetization against the sum of theirs, its \|total\| against the sum of their \|total\| (slabs magnetized in the same direction) |
+| `charge` | the interface against its two slabs, as in `adhesion` |
+| `ppes` | nothing: the magnetization changes with the distance between the slabs; the table of the step lists it |
+
+The sign of the total magnetization is ignored (reversing every moment gives
+the same energy without spin-orbit coupling). Two values disagree when they
+differ by more than 10 % of the larger one and by more than 0.5 Bohr
+magnetons per cell. The warning follows the message of the step; `adhesion`,
+`ppes` and `charge` also list the magnetization of each calculation in their
+table, with the disagreements. For example, on a Fe(110)/Ni(111) interface:
+
+```text
+<system>/adhesion: the magnetizations of the calculations combined disagree (|total| magnetization from 39.74 (interface_max) to 73.95 (interface_min); |total| magnetization of interface_max 39.74, of the slabs 11.49 + 65.08 = 76.57; absolute magnetization of interface_max 70.59, of the slabs 12.96 + 67.78 = 80.74, in Bohr magnetons per cell): their energies may describe different magnetic states. The results are written as computed; read the total and absolute magnetization of the outputs before using them
+```
+
+Calculations without spin polarization, and records written before the
+magnetizations were read, have none and are not compared.
+`tests/hpc/interface_check.py report` compares also the interfaces of one
+geometry in different steps ([run_report.md](run_report.md)).
+
 ## Step `match`
 
 ### What the step does
@@ -80,7 +113,8 @@ the step is not done and is analysed again.
    would be ambiguous); positions equivalent to none are listed in a warning,
    and the PES has no energy there.
 5. **Writing.** The entries below and the files are written together, at the
-   end: when any part fails, nothing is written.
+   end: when any part fails, nothing is written. `match.output` sums up the
+   match: read it before the steps that run pw.x (*Checking the match*).
 
 ### Entries and files
 
@@ -104,7 +138,49 @@ In `systems/<id1>_<id2>/match/`:
 |---|---|
 | `interface.extxyz` | the interface, with vacuum |
 | `interface.json` | the same, as a pymatgen `Structure` dict |
+| `match.output` | text: the slabs, the matching parameters requested and used, the cell of each slab, its supercell and the strain that the interface gives it, the interface, the high-symmetry points and the calculations of the PES |
 
+### Checking the match
+
+`match.output` tells whether the interface is the one wanted before any
+calculation is spent on it. For Fe3C(010) on Ni(111):
+
+```text
+# Cells: a and b in angstrom, gamma in degrees, area in angstrom^2. The supercell of a
+# slab is the one that the matching paired with the other slab, before the strain; the
+# interface has their average cell, weighted by the strain weights.
+# cell                        a           b       gamma         area  cells  atoms
+  top_cell             8.981690   13.478615   90.000000   121.060744      1    128
+  top_supercell        8.981690   13.478615   90.000000   121.060744      1    128
+  bottom_cell          4.989620    4.989609   60.000059    21.560799      1     16
+  bottom_supercell     8.642263   13.201278   70.893547   107.803994      5     80
+  interface            8.831887   13.356224   81.567427   116.685406           208
+#
+# Strain of each slab in the interface: (interface - supercell) / supercell, in %
+# for a, b and the area; interface - supercell, in degrees, for gamma.
+# slab                      a_%         b_%   gamma_deg       area_%
+  top                   -1.6679     -0.9080     -8.4326      -3.6142
+  bottom                +2.1941     +1.1737    +10.6739      +8.2385
+```
+
+- **Strain.** The supercell of a slab is the cell, made of `cells` cells of
+  the slab, that the matching paired with the other slab; the interface
+  strains both to their average. Here a and b change by 1–2 %, but the angle
+  between them by 8° and 11°, and the area of the Ni slab by 8 %:
+  `max_angle_tol` (0.4 by default) is a relative tolerance on the angle
+  between the two supercells (90° against 70.9° here is 0.27) and allows
+  such a match. The workflow sets no limit on the strain: whether it is
+  acceptable is a choice of the user.
+- **Attempts.** A match found after many attempts used tolerances larger
+  than those requested: the table of the parameters gives both.
+- **Size.** `atoms` of the interface sets the cost of every calculation (and
+  its memory); `Calculations of pw.x` gives how many there are in `pes` and in
+  `pes_scf`.
+
+To check the match before the rest, run the workflow with
+`[interface] steps = ["match"]`, read `match.output`, then add the other
+steps ([user_guide.md](user_guide.md)). The message of the step gives the
+strain too.
 ### Where it runs
 
 Never in the orchestrator, on the login node. The matching of two large slabs
@@ -133,20 +209,24 @@ the log of the job, `jobs/<system>.match.<k>/`):
 Cu111_Al111: interface Cu111_Al111: Al(111) (slab 2, Al111) on top of Cu(111) (slab 1, Cu111)
 Cu111_Al111: match found at attempt 1
 Cu111_Al111: parameters used: max_area = 160 angstrom^2, max_length_tol = 0.02, max_area_ratio_tol = 0.05, max_angle_tol = 0.4 (never enlarged), interface_distance = 2.0, strain weights = 140.0, 76.0 (slab 1, slab 2)
-Cu111_Al111: strain of the top slab: a +1.150 %, b +1.150 %, gamma -0.000 deg; of the bottom slab: a -0.614 %, b -0.614 %, gamma -0.000 deg
+Cu111_Al111: strain of the top slab: a +1.150 %, b +1.150 %, gamma -0.000 deg, area +2.314 %; of the bottom slab: a -0.614 %, b -0.614 %, gamma -0.000 deg, area -1.223 %; interface of 64 atoms
 Cu111_Al111: high-symmetry points: 6 lateral shifts (inter_unique), at 756 positions of the cell (inter_all)
-Cu111_Al111: interface written in match/interface.extxyz and match/interface.json
+Cu111_Al111: interface written in match/interface.extxyz and match/interface.json; cells, strain and points in match/match.output
 ```
 
-The strain is that of the lattice vectors a and b of each slab, in percent,
-and of the angle between them, in degrees; two slabs that are already
-aligned have no strain. What the matching code prints goes to the log at
-debug level only.
+The strain is that of the lattice vectors a and b of each slab and of the
+area of its cell, in percent, and of the angle between a and b, in degrees,
+as in `match.output`; two slabs that are already aligned have no strain.
+What the matching code prints goes to the log at debug level only.
 
 ### When the step runs again
 
-The step is done when the five entries exist and their provenance is the one
-that the settings and the slab files give now. Changing a slab file, a key
+The step is done when the five entries exist, their provenance is the one
+that the settings and the slab files give now, and `match.output` carries
+the stamp of that provenance (its third line). A run whose match was done by
+a version of the package that did not write `match.output` runs the match
+once more: with the same slabs and parameters it writes the same entries,
+and the later steps stay done. Changing a slab file, a key
 of `[interface.inter_params]`, a bulk modulus with `set_bm = true`, or
 `set_bm`, or using a version of the package that gives the positions by
 another rule, makes it run again at the next `analyse match`, or in a job of its
@@ -441,9 +521,28 @@ does (the dense linear system), and it grows faster than the matrix. The
 second call repeats the whole interpolation of the first, then draws the
 figure.
 
+Measured in jobs on compute nodes of an HPC machine, a walltime of 30
+minutes each (the job of `plotpes`; that of `plotpes_scf` took the same
+within ten seconds); the peak memory is the `MaxRSS` of `sacct`:
+
+| Interface | Points (unique, in the cell, after the duplicates) | Centres | Matrix | Interpolation in eV | In J/m^2 with the figure | Job | Peak memory |
+|---|---|---|---|---|---|---|---|
+| Ni(111)/Ni(111) | 4, 94, 76 | 10 944 | 0.89 GiB | 14.2 s | 42.0 s | 1 min 43 s | 1.3 GiB |
+| Fe/Fe | 6, 189, 178 | 25 632 | 4.9 GiB | 72.0 s | 133.7 s | 4 min 9 s | 5.4 GiB |
+| Fe(110)/Ni(111) | 9, 272, 258 | 37 152 | 10.3 GiB | 150.4 s | 234.2 s | 6 min 59 s | 10.8 GiB |
+| Fe3C(010)/Ni(111), `plotpes_scf` | 24, 480, not reached | at most 69 120 | at most 35.6 GiB | not ended | | stopped at its walltime, 33 min 20 s | 0.47 GiB |
+
+The last job wrote no line after reading the entries: it was stopped before
+the first interpolation ended, with little memory used. For a cell of some
+hundreds of positions give the analysis hours, not the 30 minutes of a queue
+for tests, and the memory of the matrix: the first line of the log gives
+both numbers before the interpolation starts (*Message*). The number of
+positions is in `match/match.output` once the match is done.
+
 ### Message
 
 ```text
+<step>: interpolation in eV started: <n> high-symmetry points, <m> positions in the cell, at most <144 m> points replicated 6 x 6 around it (a matrix of at most <size> GiB alone)
 <step>: interpolation in eV: <seconds> s
 <step>: interpolation in J/m^2 and figure: <seconds> s
 <system>: <step>: PES <pes> (<calc_type>) interpolated: <n> high-symmetry points, <m> in the cell, <k> after removing the duplicates
@@ -451,7 +550,12 @@ figure.
 <system>: figure written in <step>/: pes_<name>.png and pes_<name>.pdf; with the positions of the interpolation: pes_<name>_points.png
 ```
 
-What the interpolation code prints goes to the log at debug level only.
+The first line comes before the interpolation: a job stopped during it, by
+its time limit or its memory, shows how large the problem was. The size is
+that of the matrix of the radial basis functions on all the points
+replicated, 8 bytes per element, an upper bound (the duplicates are removed
+first); the analysis needs more. What the interpolation code prints goes to
+the log at debug level only.
 
 ### When the steps run again
 
@@ -667,6 +771,16 @@ took 5 minutes and 2.8 GiB: 35 s of interpolation and strings of 259, 275 and
 needed are far below the ones of the table (`tol = 1e-8` reached early on this
 surface) and the time per step above it: the estimate of the table gives the
 order of magnitude, not the time of a run, which depends on the surface.
+
+Two more jobs, with a walltime of 30 minutes each, on cells that are not a
+square (the strings on the diagonal elements only): on a Ni(111)/Ni(111) of
+76 unique points (7 600 centres, γ = 60°) the interpolation took 10.1 s and
+the strings 666, 678 and 5 671 steps, 60.6, 53.2 and 445.6 s: 10 min 35 s in
+all, 0.83 GiB; on a Fe(110)/Ni(111) of 258 unique points (25 800 centres,
+γ = 65.54°) the interpolation took 70.3 s and the first string did not end
+before the walltime (the job stopped at 33 min 24 s, 5.5 GiB). The steps of a string are not known before it runs:
+give the step hours on cells of some hundreds of points, then lower the time
+once a run has measured it.
 
 **The seed.** Six seeds of the noise of `bs_line` changed its shear strength
 by 2e-7 of its value on the Cu/Cu (2.479835 GPa on average, spread of 5.5e-7
