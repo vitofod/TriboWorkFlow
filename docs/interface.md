@@ -1094,6 +1094,13 @@ positive, so:
   error; list more shifts or use `fit = "none"`;
 - with four or more the deviations are finite.
 
+The energies of the fit are referred to the lowest of them, which is the zero
+of the curve: the offset is not a parameter of the fit. Keep the shift 0 among
+the shifts (the default list has it), so that the lowest point is the minimum
+of the curve. Without it the lowest point may lie above the minimum and `g`
+comes out a little smaller: on a Ni(111)/Ni(111) with shifts from 0.1 Å,
+3.699 J/m^2 against 3.749 J/m^2 with the offset left free on the same points.
+
 | File, in `systems/<system>/ppes/` | Content |
 |---|---|
 | `ppes_<type>_<site>.output` | text: the system and the time; `[interface.ppes]` and `[interface.adhesion]`; the distance between the slabs of the interface relaxed by the adhesion (the lowest atom of the top slab minus the highest atom of the bottom slab, Å), the adhesion energy of the site and the energies of the two slabs alone of the adhesion (`data.bot_slab`, `data.top_slab`); one row per shift: `shift`, `distance` (that distance plus the shift, Å), `energy_eV` and `energy_Jm2` (as in the entries), `adhesion_Jm2` (`energy_Jm2` minus its value at the shift 0 plus the adhesion energy of the site), `separated_Jm2` (`energy_eV` minus the energies of the two slabs alone, per area); with the fit, `g` (also in J/m^2), `l`, `s0` (the shift of the minimum of the curve) and the deviations |
