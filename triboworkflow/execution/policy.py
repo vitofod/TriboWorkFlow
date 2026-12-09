@@ -305,13 +305,14 @@ def time_limit_values(calc_path, record, calculation, level, values, initial):
         Those of the relaunch.
     note : str or None
         The change of ``mixing_beta``, or why it was not changed (its
-        effective value not read): the relaunch goes on without it.
+        effective value not read, e.g. an output left empty by a job stopped
+        at its walltime): the relaunch goes on without it.
     """
     if level != 1 or values:
         return values, initial, None
     try:
         effective = initial_values(calc_path, record, calculation)
-    except PolicyError as error:
+    except (PolicyError, PwOutputError, OSError) as error:
         return values, initial, f'mixing_beta not changed, its value not read: {error}'
     if effective['mixing_beta'] > TIME_LIMIT_BETA_BELOW:
         return values, initial, None
