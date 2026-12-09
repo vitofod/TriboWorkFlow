@@ -25,7 +25,9 @@ triboworkflow --help
 ## Use
 
 1. Read the [user guide](docs/user_guide.md): from the installation to the
-   results of a complete run, with every setting explained.
+   results of a complete run, with every setting explained. For a first run
+   follow the [tutorial](docs/tutorial.md): one system, from the two slabs to
+   the figures, with the files of [`examples/ni_ni/`](examples/ni_ni/).
 2. Start from the files of [`examples/fe3c_ni/`](examples/fe3c_ni/):
    `config.toml` (settings of the run), `jobscript.sh` (resources and
    environment of the calculation jobs) and `analysis.sh` (resources of the
@@ -39,6 +41,7 @@ triboworkflow --help
 | Document | Content |
 |---|---|
 | [docs/user_guide.md](docs/user_guide.md) | installation, settings, jobscripts, commands, a complete run, troubleshooting |
+| [docs/tutorial.md](docs/tutorial.md) | a complete run of one system, step by step, with the results read |
 | [docs/cli.md](docs/cli.md) | every command, with examples |
 | [docs/configuration.md](docs/configuration.md) | every key of `config.toml` |
 | [docs/interface.md](docs/interface.md) | the nine steps of the interface workflow |

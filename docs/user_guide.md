@@ -9,7 +9,9 @@ linked where they matter. Their paragraphs that start with `To remove:` are
 notes for the developers: skip them.
 
 The software is pre-alpha. It is written for people who already run Quantum
-ESPRESSO (QE) and a batch scheduler. The examples assume Slurm.
+ESPRESSO (QE) and a batch scheduler. The examples assume Slurm. For a first
+run, [tutorial.md](tutorial.md) follows one system, Ni(111) on Ni(111), from
+the slabs to the figures, in the order of this guide.
 
 Conventions: `<name>` is something you fill in; `$RUN` is the folder of a run.
 Words such as *label*, *entry*, *group* and *worker* are explained in the

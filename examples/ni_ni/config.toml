@@ -1,0 +1,202 @@
+# Author: Vito Foderà
+# Created: 2026-12-09
+#
+# Settings of the tutorial (docs/tutorial.md): a Ni(111) slab on a Ni(111) slab, with the nine
+# steps of the interface workflow and Quantum ESPRESSO. Field reference: docs/configuration.md.
+#
+# The values are those of a test run on one node with four GPUs; they are not recommended
+# values. Two kinds of value are yours to change: the placeholders (empty strings here, and
+# the <...> of the jobscripts), which "triboworkflow check" lists, and the values of the
+# machine (modules, partition, number of tasks, walltimes), which it cannot judge.
+# The namelists and the species are the template of every pw.x input of the workflow: the
+# namelist keys are written as given, and keys left out take the pw.x defaults. calculation,
+# prefix, outdir, title and restart_mode are set by the code and must not be given here.
+
+[interface]
+# Steps to run, required: any of match, pes, pes_scf, plotpes, plotpes_scf, shear, adhesion,
+# ppes, charge. Each runs once the steps it needs are done; between steps that are ready, the
+# order of this list decides. For a first run write only ["match"]: see the tutorial.
+steps = ["match", "pes", "pes_scf", "plotpes", "plotpes_scf", "shear", "adhesion", "ppes", "charge"]
+engine = "qe"                      # Engine of the steps that run calculations.
+set_bm = true                      # Strain weights = bulk moduli of the two materials.
+
+# The two slabs, here the same file twice. id names a slab (letters, digits, "-" and ".", no
+# "_"); the system is <id1>_<id2>, here Ni111_Ni111, the folder systems/Ni111_Ni111. The slab
+# on top is the one whose formula and Miller indices come first alphabetically, whatever the
+# order of this list. formula and name are given for both slabs or for neither: here the
+# interface takes Ni_Ni and Ni111-Ni111 from the slabs.
+[[interface.slabs]]
+file = "Ni_111_2x2.pwi"            # Relative to this file.
+id = "Ni111"
+miller = [1, 1, 1]
+bulk_modulus = 173.8               # GPa, bulk modulus of the material.
+
+[[interface.slabs]]
+file = "Ni_111_2x2.pwi"
+id = "Ni111"
+miller = [1, 1, 1]
+bulk_modulus = 173.8               # GPa
+
+[interface.inter_params]           # Missing keys take the defaults (docs/configuration.md).
+max_area = 160.0                   # angstrom^2; enlarged, with the length and area ratio
+                                   # tolerances, at every new attempt of the matching.
+interface_distance = 2.2           # angstrom
+max_length_tol = 0.02
+max_area_ratio_tol = 0.05
+best_match = "area"                # The only criterion: the match of smallest area.
+
+# Static PES (step pes_scf): complete slabs, or slabs reduced to their layers next to the
+# interface. The relaxed PES (step pes) always uses the complete slabs.
+[interface.pes_scf]
+short = false                      # Default: complete slabs.
+
+# Adhesion (step adhesion): the surface that gives the minimum and the maximum. One choice
+# for the whole run; the step waits for the surface that it names.
+[interface.adhesion]
+pes = "pes"                        # Default: pes (relaxed along z) or pes_scf (static).
+type = "regular"                   # Default: regular.
+
+# Perpendicular PES (step ppes): the interface relaxed by the adhesion with the top slab
+# moved along z, rigidly, one calculation per shift. One site per run: change site and run
+# again to compute the other. It needs [k_points] with mode = "kdens".
+[interface.ppes]
+site = "min_site"                  # Default: min_site or max_site.
+shifts = [-0.75, -0.5, -0.25, 0.0, 0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.25, 2.5, 2.75, 3.0]
+                                   # angstrom; these are the defaults. Keep the shift 0: the fit
+                                   # is referred to the lowest energy, and the PPES to the
+                                   # adhesion energy at the shift 0.
+fit = "uber"                       # none (energies only) or uber (also g, in eV per cell, and
+                                   # l, in angstrom, with their deviations).
+
+# Charge displacement (step charge): the charge density of the interface relaxed by the
+# adhesion and of its two slabs, in the same cell, computed by pp.x after each pw.x (it needs
+# pp_command in [execution] and [k_points] with mode = "kdens"). One site per run.
+[interface.charge]
+site = "min_site"                  # Default: min_site or max_site.
+
+# Shear strength (step shear): three minimum energy paths on the surface that plotpes
+# interpolated. The values of both tables are the defaults.
+[interface.shear]
+delta = 0.01
+seed = 0
+
+[interface.shear.mep]              # String method, the same for the three paths.
+npts = 101
+extent = [1.5, 1.5]
+h = 0.01
+nstepmax = 99999
+tol = 1.0e-8
+delta = 1.0e-4
+
+[namelists.CONTROL]
+nstep = 150                        # Relax; recommended 150, at most 250. Raised by the relaunches.
+tstress = false
+tprnfor = false
+pseudo_dir = ""                    # PLACEHOLDER: the absolute path of the folder with the UPF files,
+                                   # on the machine that runs pw.x.
+disk_io = "low"
+etot_conv_thr = 1.0e-4             # Ry
+forc_conv_thr = 1.0e-3             # Ry/bohr
+
+[namelists.SYSTEM]
+ecutwfc = 60.0                     # Ry
+ecutrho = 480.0                    # Ry
+occupations = "smearing"
+degauss = 0.01                     # Ry
+smearing = "mv"
+nspin = 2
+vdw_corr = "none"
+
+[namelists.ELECTRONS]
+electron_maxstep = 200
+conv_thr = 1.0e-6                  # Ry
+mixing_mode = "local-TF"
+mixing_beta = 0.5                  # Recommended 0.4, at least 0.1. Lowered by the relaunches of an
+                                   # SCF not converged; 0.3 or less becomes 0.5 in the relaunch
+                                   # after a stop at the time limit.
+
+# mass can be "auto": read from the ATOMIC_SPECIES of the slab files, when they are inputs or
+# outputs of pw.x (docs/configuration.md). The order of the species is yours.
+[[atomic_species]]
+label = "Ni"
+mass = "auto"
+pseudopotential = "Ni.pbe-n-rrkjus_psl.0.1.UPF"   # The name of the file in pseudo_dir.
+starting_magnetization = 0.5
+
+[k_points]
+mode = "kdens"                     # Grid from the density, once the cell is known.
+kdens = 3                          # k-points per 1/angstrom of each reciprocal vector.
+
+# The pw.x expected on the HPC. The pseudopotentials are told apart by the name of their UPF
+# file, as given in [[atomic_species]].
+[qe]
+version = "7.2"                    # Required: 7.1 | 7.2 | 7.3, compared with the output.
+
+[execution]
+scheduler = "slurm"
+jobscript = "jobscript.sh"         # Relative to this file; copied for every job, with the
+                                   # worker or analysis line added. Resources and environment
+                                   # only: the walltime and the name of the jobs come from here.
+run_command = "mpirun -np 4 --map-by socket:PE=8 --rank-by core pw.x -nk 2"
+                                   # Must agree with the jobscript: 4 tasks of 8 cores.
+pp_command = "mpirun -np 4 pp.x"   # Required by the step charge: pp.x after pw.x, in the same job.
+groups = 2                         # Jobs (workers) per group of the steps without groups in their
+                                   # section; never more than the calculations.
+polling_interval = 1800            # Seconds between two checks of the jobs.
+max_seconds_margin = 600           # Seconds kept free at the end of the walltime; below the
+                                   # walltime of every step that runs calculations. pw.x gets
+                                   # max_seconds from these: not in [namelists.CONTROL].
+job_report_wait = 3600             # Seconds a submitted job may stay unreported by the scheduler.
+# max_jobs = 4                     # Most jobs of this run in the scheduler at the same time (a
+                                   # queue that limits the jobs of a user): the others are
+                                   # submitted at the next checks. Default: no limit.
+# max_walltime = "24:00:00"        # Longest walltime of the machine (default): a calculation
+                                   # stopped at its time limit runs again with the walltime of
+                                   # its step doubled, never above this.
+
+# The jobs of each step, in a section of its own. walltime is given to the submission of every
+# job of the step (sbatch --time), in place of a --time of the jobscript. Here 30 minutes, the
+# limit of a test queue, are enough for this system on four GPUs; on a queue without that limit
+# take more generous values. A step without a walltime gets 24:00:00, which a short queue
+# refuses. groups: jobs (workers) per group of the step, for the steps that run calculations.
+# submit_options: options given as they are to the command that submits each job of the step,
+# in the syntax of the scheduler, e.g. the queue of one step. Not --time.
+[execution.match]
+walltime = "00:30:00"
+# submit_options = ["--qos=<qos>"]
+
+[execution.pes]
+walltime = "00:30:00"
+groups = 1
+# submit_options = ["--qos=<qos>"]
+
+[execution.pes_scf]
+walltime = "00:30:00"
+groups = 1
+
+[execution.adhesion]
+walltime = "00:30:00"
+groups = 1
+
+[execution.ppes]
+walltime = "00:30:00"
+groups = 1
+
+[execution.charge]
+walltime = "00:30:00"
+groups = 1
+
+[execution.plotpes]
+walltime = "00:30:00"
+
+[execution.plotpes_scf]
+walltime = "00:30:00"
+
+[execution.shear]
+walltime = "00:30:00"
+
+# The analyses (match, plotpes, plotpes_scf, shear) run Python only: they never run in the
+# orchestrator but in a job of their own, on a compute node. With this table they use a
+# lighter jobscript than the calculations.
+[execution.analysis]
+jobscript = "analysis.sh"          # Relative to this file; copied with the analysis line added.
