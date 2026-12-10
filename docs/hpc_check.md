@@ -16,6 +16,8 @@ of this check, whose own steps match in the pass: they are checked with a run
 of the interface workflow that interpolates its PES and analyses the shear strength
 (`execution.md`, "Analyses in a job of their own"), which
 `tests/hpc/interface_check.py` reads ([run_report.md](run_report.md)).
+The engine of an MLIP, on one GPU, is checked by `tests/hpc/mlip_check.py`
+(section 8).
 
 Everything runs by hand, from a login node, in the virtual environment of
 the package. Nothing of the runs goes into the repository: the run folders
@@ -241,6 +243,157 @@ keep its output. On a copy of the results:
 mkdir -p <dir>/reference && cp results/sicharge results/si.scf.out <dir>/reference/
 TRIBOWORKFLOW_QE_PP_EXAMPLE=<dir> python -m pytest $REPO/tests/test_qe_density.py -k pp_example
 ```
+
+## 8. The MLIP engine on one GPU (`mlip_check.py`)
+
+`tests/hpc/mlip_check.py` checks the engine `mlip-torchsim`
+([mlip_torchsim.md](mlip_torchsim.md)) on the GPU of a job, with the
+calculations of a run of the interface workflow: the same single points with
+TorchSim in a batch and with the ASE calculator of the model, the batch
+against the same calculations run one at a time, the relaxations of the PES
+in a batch and one at a time with a fallback on `FIRE2`, a batch with more
+atoms than the GPU holds, and the time of each. As a diagnostic, it also
+computes with the MLIP the forces on the geometries that pw.x relaxed for the
+same interface. `compare` then reads two runs of one interface, one with pw.x
+and one with the MLIP.
+
+Before:
+
+1. The environment of the MLIP, with the versions of
+   [mlip_torchsim.md](mlip_torchsim.md) ("Environment"), and the file of the
+   model on the cluster.
+2. A jobscript that asks for one GPU (`--gres=gpu:1` with Slurm).
+3. A run of the interface workflow with `[interface] engine =
+   "mlip-torchsim"` and `default_dtype = "float64"` in `[mlip].kwargs`
+   ([configuration.md](configuration.md)), whose steps `pes` and `pes_scf`
+   are prepared: the run completed, or `triboworkflow prepare pes` and
+   `triboworkflow prepare pes_scf` after the match.
+
+4. For the diagnostic, a run of the same interface with `engine = "qe"`
+   whose steps `pes` and `adhesion` ended, or a copy of it without `OUT/`.
+
+```bash
+MC="python $REPO/tests/hpc/mlip_check.py"
+$MC prepare $R/<run> $R/<run>_check --copies 8 --qe-run <run with pw.x>   # login node, venv of the package
+```
+
+`prepare` writes a new folder (it refuses one that exists) and changes
+nothing in the runs. Options:
+
+| Option | Default | What it does |
+|---|---|---|
+| `--copies N` | 1 | each single point and relaxation N times, for the times |
+| `--fallback-maxsteps N` | 5 | `maxsteps` of the copy of the first relaxation that falls back on `FIRE2` |
+| `--oom-repeat N` | 4 | the structure of the case `oom` is the first one of `pes_scf` repeated N x N in the plane |
+| `--oom-copies N` | 200 | copies of that structure in the batch of `oom` |
+| `--sp-step`, `--relax-step` | `pes_scf`, `pes` | the steps the single points and the relaxations come from |
+| `--qe-run RUN` | none | adds the case `qe_geometries`: single points of the MLIP on the geometries relaxed by pw.x in `RUN` |
+
+With `--qe-run`, `prepare` refuses a run of pw.x whose initial interface is
+not the one of the run with the MLIP: the same cell, the same atoms in the
+same order and slabs, the same positions within 1e-4 Å. It takes the final
+geometry (`structure_out.extxyz`) of every calculation of `pes` and of
+`adhesion/interface_min` and `adhesion/interface_max` whose parsing is `ok`
+and whose file is the final structure of its `record.json` (the same cell,
+atoms, positions within 1e-6 Å and constraints), and names the others it
+leaves out. The folder of each holds
+`qe_reference.json`: the atoms, the positions, the components free in the
+relaxation of pw.x (`if_pos`) and its forces when they act on that geometry,
+that is when the relaxation converged; pw.x prints the forces of its last SCF,
+which after the last step of a relaxation that did not converge are those of
+the geometry before.
+
+Then, in a job with one GPU (all the cases, or those named):
+
+```bash
+bash $R/<run>_check/run.sh <python of the environment of the MLIP>
+bash $R/<run>_check/run.sh <python of the environment of the MLIP> oom
+```
+
+Each case writes `run.log` (the output of the executors) and `wall.txt`
+(its time) in its folder; `gpu_usage.csv` holds the samples of
+`nvidia-smi`, one per second. Copy the folder back and read it:
+
+```bash
+$MC report <copy of the folder>
+```
+
+| Topic | `ok` when |
+|---|---|
+| `<case>` | every calculation wrote a `result.json` that says it ended well |
+| `environment` | the versions of the environment, one device of CUDA, `torch.float64` with TorchSim and `default_dtype = "float64"` for ASE (else `PROBLEM`: the tolerances hold in double precision), one file of the model |
+| `gpu` | the GPU was used (utilization above zero); a `note` if the job sees more than one |
+| `sp TorchSim/ASE`, `sp batch/sequence` | energy within 1e-6 eV, forces within 1e-5 eV/Å, stress within 1e-6 eV/Å³; `not observed` when a stress is missing on one side |
+| `times` | always: the times of the batches against one at a time, and the calls of the model |
+| `relax` | same state and fallback, energy within 1e-4 eV and positions within 1e-3 Å in a batch and one at a time; no fixed component moved; `FIRE2` ran in the fallback copy (else `not observed`) |
+| `oom` | at least one call halved for the memory (else `not observed`: more `--oom-copies`), and the copies of one structure with one energy |
+| `qe geometries` | a `note` for each geometry of pw.x, never `ok` nor `PROBLEM`: see below |
+
+The steps of a relaxation can differ between a batch and one at a time: the
+rounding of the GPU can change the path of the optimizer. They are a `note`.
+
+The last line says `PASS` (exit status 0), `INCOMPLETE` with the topics not
+observed (exit status 2), or `FAIL` with a `PROBLEM` (exit status 1). The
+case `qe_geometries` does not decide it, and its results are not read by the
+other topics (`<case>`, `environment`): a calculation of it not run, failed,
+or in another precision is a `note` of `qe geometries`.
+
+**Forces on the geometries of pw.x.** On a geometry that pw.x relaxed, the
+forces of pw.x on the free components are below its threshold. The note of
+each geometry gives the largest force of the MLIP on the components that
+were free in the relaxation of pw.x (z only for the PES, as the constraints
+of the step) and, when the forces of pw.x act on that same geometry, the
+largest of pw.x and the largest difference between the two. A large force of
+the MLIP says that the model still sees a slope there, so its minimum is
+elsewhere. The forces are compared only when the MLIP computed the geometry
+of `qe_reference.json`: the same cell, atoms and positions within 1e-6 Å;
+else the note says why not. It is a diagnostic: the comparison with pw.x is
+judged on the energies (below).
+
+The run itself is read by `interface_check.py report` ([run_report.md](run_report.md)),
+which also names the device of the calculations and reads the logs of the
+batches.
+
+**Against pw.x.** Two runs of one interface, with the same slabs and the same
+`[interface]` parameters, one with `engine = "qe"` and one with
+`engine = "mlip-torchsim"`, both analysed with the same version of the
+package (on copies, without the machine):
+
+```bash
+$MC compare <run with pw.x> <run with the MLIP>
+```
+
+`compare` refuses two runs whose initial interfaces are not one (the same
+check as `prepare --qe-run`). Each value comes from the entries that the
+analysis of its own run wrote: every difference of energies is taken within
+one engine, with the same references, and only the results are compared. For
+each indicator it prints the two values, their absolute and relative
+difference and the tolerance:
+
+| Indicator | Tolerance |
+|---|---|
+| site of the minimum and of the maximum of `pes_scf` | the same |
+| corrugation of `pes_scf` per area | 30 % |
+| adhesion energy of each site and kind | 20 % |
+| distance between the slabs at the minimum of the PPES (fit `uber`) | 0.2 Å |
+| depth of the PPES (`g` of the fit, per area of the interface) | 20 % |
+| shear strength along each path | 30 % |
+
+A relative difference against a reference of 0 is 0 when both values are 0,
+infinite otherwise. Then, `reported` without a tolerance, the shape: the
+order of the sites of `pes_scf`, the energy of each site of `pes_scf` and of
+each shift of each PPES with respect to the lowest of its own curve, in
+J/m^2. A shift moves the slab on top from the interface that its own run
+relaxed in `adhesion`: the row of the distance between the slabs at the
+shift 0 says how far apart the same shift is in the two runs.
+
+The last line says whether the model is sufficient for the interface:
+`yes` when every indicator is within its tolerance, `no` with those outside
+(exit status 0 in both cases), `incomplete` with those missing (exit status
+2): on one side, e.g. a run without the fit `uber`, a site or a path of one
+run only, or on both, e.g. two runs without `adhesion`, `ppes` or the shear
+strength. The forces are not compared here: see the case `qe_geometries`
+above.
 
 ## What to copy back
 

@@ -62,7 +62,9 @@ Topics, one verdict each unless said otherwise:
 A run with an MLIP (``[interface] engine = "mlip-torchsim"``) has no spin polarization, no
 magnetization and no ``charge``: ``spin`` and ``magnetization`` are ``not observed``; the
 energy of each point of the PES is compared with the one of its ``result.json``, in eV; the
-adhesion has no k-points.
+adhesion has no k-points. ``calculations <step>`` names the device the executor found, and
+``batches`` reads the logs of the batches (``jobs/*/batch_*/torchsim_run.log``): a call of the
+model halved because the GPU ran out of memory is a ``note``.
 """
 
 import argparse
@@ -103,6 +105,9 @@ _INTERPOLATION = re.compile(r'interpolation of the PES: ([\d.]+) s, (\d+) centre
 _STRING = re.compile(r'string (\w+): (\d+) steps, ([\d.]+) s')
 _SUMMARY = re.compile(r'\S+: PES of (\d+) points, (\d+) centres')
 _MEMORY = {'K': 1024, 'M': 1024 ** 2, 'G': 1024 ** 3, 'T': 1024 ** 4}
+# Lines of the executor of a batch of an MLIP (torchsim_run.py).
+_MODEL_CALLS = re.compile(r'^model calls: ', re.MULTILINE)
+_HALVED = re.compile(r'out of GPU memory on \d+ structures, \d+ atoms: .*max_atoms = (\d+)')
 
 
 def dig(data, *path):
@@ -350,13 +355,34 @@ def check_calculations(rep):
                             '(energies of different models are never combined)')
         versions = sorted({(r.observed or {}).get('version') or '?' for r in records.values()})
         # The version observed is that of pw.x, or of the package of the model for an MLIP.
-        program = 'pw.x' if all(r.engine.name == 'qe' for r in records.values()) \
-            else 'package of the model'
+        qe = all(r.engine.name == 'qe' for r in records.values())
+        program = 'pw.x' if qe else 'package of the model'
+        # An MLIP runs on a GPU: the device its executor found.
+        devices = '' if qe else '; device ' + ', '.join(
+            sorted({(r.observed or {}).get('device') or '?' for r in records.values()}))
         attempts = sum(len(r.attempts) for r in records.values())
         rep.findings.add('PROBLEM' if problems else 'ok', subject,
                          '; '.join(problems) or f'{len(records)} complete, parsing ok, observed '
-                         f'as expected ({program} {", ".join(versions)}), one energy model, '
-                         f'{attempts} attempts')
+                         f'as expected ({program} {", ".join(versions)}){devices}, one energy '
+                         f'model, {attempts} attempts')
+
+
+def check_batches(rep):
+    """The batches of an MLIP run: calls of the model and calls halved for the GPU memory."""
+    logs = sorted((rep.run_dir / 'jobs').glob('*/batch_*/torchsim_run.log'))
+    if not logs:
+        rep.findings.add('not observed', 'batches', 'no torchsim_run.log in jobs/*/batch_*/')
+        return
+    texts = [path.read_text(encoding='utf-8', errors='replace') for path in logs]
+    calls = sum(len(_MODEL_CALLS.findall(text)) for text in texts)
+    halved = [match for text in texts for match in _HALVED.findall(text)]
+    text = f'{len(logs)} batches, {calls} ended with the count of the calls of the model'
+    if halved:
+        rep.findings.add('note', 'batches', f'{text}; {len(halved)} calls halved for the GPU '
+                         f'memory, max_atoms down to {min(int(m) for m in halved)} '
+                         '([execution.engines.mlip-torchsim] max_atoms avoids them)')
+    else:
+        rep.findings.add('ok', 'batches', f'{text}; no call ran out of GPU memory')
 
 
 def check_spin(rep):
@@ -1195,6 +1221,8 @@ def make_report(run_dir, sacct=None):
     rep = InterfaceReport(run_dir, sacct)
     _run(rep, 'steps', check_steps)
     _run(rep, 'calculations', check_calculations)
+    if rep.settings.engine != 'qe':
+        _run(rep, 'batches', check_batches)
     _run(rep, 'spin', check_spin)
     _run(rep, 'magnetization', check_magnetization)
     _run(rep, 'slabs', check_slabs)
