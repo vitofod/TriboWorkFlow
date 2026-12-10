@@ -18,7 +18,8 @@ import pytest
 
 from triboworkflow.engines.mlip.registry import (MODEL_TYPES, ModelError, ModelType,
                                                  ase_calculator_call, check_model,
-                                                 get_model_type, register_model_type)
+                                                 get_model_type, register_model_type,
+                                                 torchsim_model_call)
 
 PATH = '/leonardo/models/mace-omat-0-medium.model'
 TYPES = ('DP', 'MACE', 'MACE_MP')
@@ -27,7 +28,7 @@ TYPES = ('DP', 'MACE', 'MACE_MP')
 def test_registered_types_and_backends():
     assert tuple(MODEL_TYPES) == TYPES
     assert get_model_type('DP').backends == ('ase', 'lammps')
-    assert get_model_type('MACE').backends == ('ase', 'lammps')
+    assert get_model_type('MACE').backends == ('ase', 'lammps', 'torchsim')
     assert get_model_type('MACE_MP').backends == ('ase',)
     assert get_model_type('DP').package == 'deepmd-kit'
     assert get_model_type('MACE').package == get_model_type('MACE_MP').package == 'mace-torch'
@@ -122,6 +123,38 @@ def test_default_dtype_is_never_filled_in():
 
 
 # --- backends --------------------------------------------------------------------------
+
+def test_torchsim_call_uses_explicit_precision_and_head():
+    kwargs = {'default_dtype': 'float32', 'head': 'omat'}
+    call = torchsim_model_call('MACE', PATH, kwargs)
+    assert json.loads(json.dumps(call)) == {
+        'factory': 'torch_sim.models.mace:MaceModel',
+        'args': [],
+        'kwargs': {'model': PATH, 'dtype': 'float32', 'head': 'omat', 'device': 'cuda',
+                   'compute_forces': True, 'compute_stress': True},
+    }
+    assert kwargs == {'default_dtype': 'float32', 'head': 'omat'}
+    assert 'head' not in torchsim_model_call('MACE', PATH, {'default_dtype': 'float64'})['kwargs']
+
+
+@pytest.mark.parametrize('name', ['DP', 'MACE_MP'])
+def test_torchsim_only_supports_a_local_mace_model(name):
+    with pytest.raises(ModelError, match="not available with the backend 'torchsim'"):
+        torchsim_model_call(name, PATH, {'default_dtype': 'float64'})
+
+
+def test_torchsim_requires_default_dtype():
+    with pytest.raises(ModelError, match='default_dtype'):
+        torchsim_model_call('MACE', PATH, {})
+
+
+@pytest.mark.parametrize('key', ['model', 'dtype', 'device', 'compute_forces', 'compute_stress'])
+def test_torchsim_rejects_reserved_kwargs(key):
+    with pytest.raises(ModelError) as error:
+        torchsim_model_call('MACE', PATH, {'default_dtype': 'float64', key: 'override'})
+    assert error.value.key == 'kwargs'
+    assert repr(key) in error.value.message
+
 
 def test_mace_mp_is_not_declared_for_lammps():
     with pytest.raises(ModelError, match="MACE_MP is not available with the backend 'lammps'") as error:
