@@ -1,0 +1,463 @@
+# Author: Vito Foderà
+# Created: 2026-12-10
+
+"""Exercise the two comparison paths of the HPC check with synthetic files."""
+
+import copy
+import json
+import shutil
+
+import numpy as np
+import pytest
+from pymatgen.core import Lattice, Structure
+
+from hpc import mlip_check as check
+from test_interface_check import tree
+from test_mlip_workflow import SYSTEM, matched_run, use_mlip  # noqa: F401
+from triboworkflow.core.structures import extxyz_text, read_structure
+from triboworkflow.workflows.interface.pes import RelaxedPesStep, StaticPesStep
+
+
+def dump(path, values):
+    path.write_text(json.dumps(values), encoding='utf-8')
+
+
+def read(path):
+    return json.loads(path.read_text(encoding='utf-8'))
+
+
+@pytest.fixture(scope='module')
+def prepared_run(matched_run, tmp_path_factory):
+    run = tmp_path_factory.mktemp('mlip-check') / 'run'
+    shutil.copytree(matched_run, run)
+    use_mlip(run)
+    StaticPesStep().prepare(run, SYSTEM)
+    RelaxedPesStep().prepare(run, SYSTEM)
+    return run
+
+
+@pytest.fixture
+def prepared_check(prepared_run, tmp_path):
+    out = tmp_path / 'check'
+    assert check.main(['prepare', str(prepared_run), str(out), '--copies', '2',
+                       '--fallback-maxsteps', '3', '--oom-repeat', '2', '--oom-copies', '3']) == 0
+    return out, read(out / 'mlip_check.json')
+
+
+def test_prepare_uses_identical_inputs_and_one_variable_per_case(prepared_run, tmp_path):
+    before = tree(prepared_run)
+    out = tmp_path / 'check'
+    args = ['prepare', str(prepared_run), str(out), '--copies', '2', '--fallback-maxsteps', '3',
+            '--oom-repeat', '2', '--oom-copies', '3']
+    assert check.main(args) == 0
+    assert tree(prepared_run) == before
+    plan = read(out / 'mlip_check.json')
+    cases = plan['cases']
+    assert cases['sp_ase'] == cases['sp_batch'] == cases['sp_sequence']
+    assert cases['relax_batch'] == cases['relax_sequence']
+    first = cases['sp_ase'][0]
+    source = prepared_run / 'systems' / SYSTEM / 'pes_scf' / first.rsplit('__', 1)[0]
+    for case in ('sp_ase', 'sp_batch', 'sp_sequence'):
+        assert (out / case / first / 'structure_in.extxyz').read_bytes() == (
+            source / 'structure_in.extxyz').read_bytes()
+    ase = read(out / 'sp_ase' / first / 'job.json')
+    assert ase['calculation'] == 'scf' and ase['model']['factory'].endswith(':MACECalculator')
+    batch = read(out / 'sp_batch' / 'batch.json')
+    sequential = read(out / 'sp_sequence' / 'batch.json')
+    assert ase['model_path'] == batch['model']['kwargs']['model']
+    assert ase['model']['kwargs']['default_dtype'] == batch['model']['kwargs']['dtype'] == 'float64'
+    assert batch['max_active'] is None and sequential['max_active'] == 1
+    for launch, case in ((batch, 'sp_batch'), (sequential, 'sp_sequence')):
+        assert launch['jobs'] == [str(out / case / name / 'job.json') for name in cases[case]]
+    fallback = plan['fallback']['name']
+    for case in ['relax_batch', 'relax_sequence']:
+        job = read(out / case / fallback / 'job.json')
+        assert job['calculation'] == 'relax' and job['maxsteps'] == 3
+    original = read_structure(source / 'structure_in.extxyz')
+    repeated = read_structure(out / 'oom' / cases['oom'][0] / 'structure_in.extxyz')
+    assert len(cases['oom']) == 3
+    assert len(repeated) == 4 * len(original) and plan['oom']['atoms'] == 3 * len(repeated)
+    np.testing.assert_allclose(repeated.lattice.matrix,
+                               np.diag([2, 2, 1]) @ original.lattice.matrix)
+    assert 'nvidia-smi' in (out / 'run.sh').read_text(encoding='utf-8')
+    before = tree(out)
+    assert check.main(args) == 1
+    assert tree(out) == before
+
+
+@pytest.fixture
+def observed_check(prepared_check):
+    out, plan = prepared_check
+    for case, names in plan['cases'].items():
+        (out / case / 'wall.txt').write_text('2.0 6.0\n', encoding='utf-8')
+        for name in names:
+            folder = out / case / name
+            structure = read_structure(folder / 'structure_in.extxyz')
+            relaxation = case in ('relax_batch', 'relax_sequence')
+            fallback = name == plan['fallback']['name']
+            versions = dict(python='3.12.13', ase='3.26.0', torch='2.5.0')
+            versions['mace-torch'] = plan['mlip']['version']
+            observed = {'versions': versions, 'device': 'cuda:0 synthetic',
+                        'model_path': plan['mlip']['path']}
+            if case != 'sp_ase':
+                versions.update({'torch-sim-atomistic': '0.7.0', 'atombatch': '0.2.3'})
+                observed['dtype'] = 'torch.float64'
+            dump(folder / 'result.json', {
+                'ok': True, 'calculation': 'relax' if relaxation else 'scf', 'energy': 0.0,
+                'forces': np.zeros((len(structure), 3)).tolist(), 'stress': np.zeros((3, 3)).tolist(),
+                'positions': structure.cart_coords.tolist(), 'elapsed': 1.0, 'observed': observed,
+                'geometry': 'converged' if relaxation else 'n/a', 'stop_reason': 'completed',
+                'steps': {'BFGSLineSearch': 3, 'FIRE2': 2 if fallback else 0,
+                          'total': 5 if fallback else 3} if relaxation else None,
+                'fallback': 'max_steps' if fallback else None,
+            })
+    (out / 'gpu_usage.csv').write_text(
+        'timestamp, index, name, utilization.gpu [%], memory.used [MiB], memory.total [MiB]\n'
+        '2026/12/10 10:00:00.0, 0, Synthetic GPU, 75 %, 2500 MiB, 40960 MiB\n', encoding='utf-8')
+    (out / 'oom' / 'run.log').write_text(
+        'out of GPU memory on 3 structures, 30 atoms: two halves; max_atoms = 15\n', encoding='utf-8')
+    return out, plan
+
+
+def first_result(out, plan, case):
+    return out / case / plan['cases'][case][0] / 'result.json'
+
+
+def test_report_reads_the_evidence_without_changing_it(observed_check, capsys):
+    out, _ = observed_check
+    before = tree(out)
+    assert check.main(['report', str(out)]) == 0
+    report = capsys.readouterr().out
+    assert 'Synthetic GPU: utilization up to 75 %' in report
+    assert 'FIRE2 ran after BFGSLineSearch' in report
+    assert '1 calls halved' in report
+    assert 'sp TorchSim/ASE' in report and 'sp batch/sequence' in report
+    assert tree(out) == before
+
+
+@pytest.mark.parametrize(('quantity', 'limit'), [('energy', 1e-6), ('forces', 1e-5), ('stress', 1e-6)])
+def test_single_point_limits_use_absolute_differences_in_ase_units(observed_check, quantity, limit):
+    out, plan = observed_check
+    path = first_result(out, plan, 'sp_batch')
+    result = read(path)
+    for value, expected in ((limit, 'ok'), (1.01 * limit, 'PROBLEM')):
+        if quantity == 'energy':
+            result[quantity] = value
+        else:
+            result[quantity][0][0] = value
+        dump(path, result)
+        findings = check.make_report(out).findings.items
+        assert {verdict for verdict, subject, _ in findings
+                if subject in {'sp TorchSim/ASE', 'sp batch/sequence'}} == {expected}
+
+
+def test_report_detects_motion_of_a_fixed_component(observed_check):
+    out, plan = observed_check
+    path = first_result(out, plan, 'relax_batch')
+    result = read(path)
+    flags = read_structure(path.with_name('structure_in.extxyz')).site_properties['if_pos']
+    atom, axis = np.argwhere(np.asarray(flags) == 0)[0]
+    result['positions'][atom][axis] += 2e-6
+    dump(path, result)
+    assert any(verdict == 'PROBLEM' and subject == 'relax' and 'fixed components moved' in text
+               for verdict, subject, text in check.make_report(out).findings.items)
+
+
+@pytest.mark.parametrize(('quantity', 'limit'), [('energy', 1e-4), ('positions', 1e-3)])
+def test_relaxation_limits_and_step_counts(observed_check, quantity, limit):
+    out, plan = observed_check
+    path = first_result(out, plan, 'relax_batch')
+    result = read(path)
+    result['steps']['BFGSLineSearch'] += 1
+    result['steps']['total'] += 1
+    flags = read_structure(path.with_name('structure_in.extxyz')).site_properties['if_pos']
+    atom, axis = np.argwhere(np.asarray(flags) == 1)[0]
+    original = result['positions'][atom][axis]
+    for difference, expected in ((0.99 * limit, 'ok'), (1.01 * limit, 'PROBLEM')):
+        if quantity == 'energy':
+            result['energy'] = difference
+        else:
+            result['positions'][atom][axis] = original + difference
+        dump(path, result)
+        findings = check.make_report(out).findings.items
+        assert any(verdict == 'note' and subject == 'relax' and 'steps' in text
+                   for verdict, subject, text in findings)
+        assert [verdict for verdict, subject, text in findings
+                if subject == 'relax' and 'max |dE|' in text] == [expected]
+
+
+def test_report_rejects_wrong_observed_precision_for_the_float64_protocol(observed_check):
+    out, plan = observed_check
+    path = first_result(out, plan, 'sp_batch')
+    result = read(path)
+    result['observed']['dtype'] = 'torch.float32'
+    dump(path, result)
+    assert any(verdict == 'PROBLEM' and subject == 'environment' and 'dtype' in text
+               for verdict, subject, text in check.make_report(out).findings.items)
+
+
+def test_report_does_not_certify_an_unobserved_stress_difference(observed_check):
+    out, plan = observed_check
+    for name in plan['cases']['sp_batch']:
+        path = out / 'sp_batch' / name / 'result.json'
+        result = read(path)
+        result['stress'] = None
+        dump(path, result)
+    assert not any(verdict == 'ok' and subject == 'sp TorchSim/ASE'
+                   for verdict, subject, _ in check.make_report(out).findings.items)
+
+
+def interface_document(symbol='Ni', zero_first_ppes=False):
+    # The lower slab at z=-1 is stored in its periodic image at z=19.
+    structure = Structure(Lattice.orthorhombic(4, 4, 20), [symbol, symbol],
+                          [[0, 0, 19], [0, 0, 1]], coords_are_cartesian=True,
+                          site_properties={'interface_region': ['bot_slab', 'top_slab']}).as_dict()
+    shifts = np.array([-0.5, 0, 0.3, 0.8, 1.5, 2.5]) if zero_first_ppes else np.linspace(0, 3, 7)
+    scaled = shifts / 0.5
+    energies = -3.0 * (1 + scaled) * np.exp(-scaled)
+    # Area of the 4 Å × 4 Å interface and the SI definition of an eV.
+    to_jm2 = 1.602176634e-19 / (16 * 1e-20)
+    curve = {'ppes_ev': np.column_stack((shifts, energies)).tolist(),
+             'ppes_jm2': np.column_stack((shifts, energies * to_jm2)).tolist(),
+             'uber': {'g': 3.0, 'l': 0.5}}
+    labels = ['a', 'b', 'c']
+    levels = [-200.0, -199.0, -198.0]
+    return {'structure': {'init': {'interface': structure},
+                          'opt': {'regular': {'interface_min': structure}}},
+            'pes_scf': {'data': {site: {'output': {'energy': energy, 'forces': None}}
+                                 for site, energy in zip(labels, levels)},
+                        'energy': {'min_site': 'a', 'max_site': 'c',
+                                   'grid': {'hs_unique_jm2': [[site, i, 0, energy * to_jm2]
+                                                             for i, (site, energy) in
+                                                             enumerate(zip(labels, levels))]}}},
+            'adhesion': {'regular': {'min_site': {'adhesion_energy_jm2': -4.0},
+                                     'max_site': {'adhesion_energy_jm2': -2.0}}},
+            'ppes': {'regular': {'energy': {'min_site': curve}}},
+            'shearstr': {'along_x': {'shear_strength_GPa': 5.0}}}
+
+
+def write_run(root, engine, document):
+    system = root / 'systems' / 'sample'
+    system.mkdir(parents=True)
+    (root / 'config.toml').write_text(f'[interface]\nengine = "{engine}"\n', encoding='utf-8')
+    dump(system / 'system.json', {'document': document})
+    return str(root)
+
+
+def compare_runs(tmp_path, qe, mlip):
+    return check.main(['compare', write_run(tmp_path / 'qe', 'qe', qe),
+                       write_run(tmp_path / 'mlip', 'mlip-torchsim', mlip)])
+
+
+@pytest.mark.parametrize('bad_adhesion', [False, True])
+def test_compare_verdict_depends_on_energy_differences_and_ignores_force_residuals(
+        tmp_path, capsys, bad_adhesion):
+    qe = interface_document()
+    mlip = copy.deepcopy(qe)
+    for item in mlip['pes_scf']['data'].values():
+        item['output']['energy'] -= 100
+        item['output']['forces'] = [[0.0, 0.0, 10.0]] * 2
+    for row in mlip['pes_scf']['energy']['grid']['hs_unique_jm2']:
+        row[3] -= 100.0
+    if bad_adhesion:
+        mlip['adhesion']['regular']['min_site']['adhesion_energy_jm2'] = -5.0
+    assert compare_runs(tmp_path, qe, mlip) == 0
+    result = capsys.readouterr().out.splitlines()[-1]
+    if bad_adhesion:
+        assert result.endswith('no, outside: adhesion regular min_site (J/m^2)')
+    else:
+        assert result.endswith(': yes')
+
+
+def test_compare_does_not_certify_a_missing_ppes_fit(tmp_path, capsys):
+    qe = interface_document()
+    mlip = copy.deepcopy(qe)
+    del mlip['ppes']['regular']['energy']['min_site']['uber']
+    assert compare_runs(tmp_path, qe, mlip) == 2
+    assert 'incomplete, missing: ppes' in capsys.readouterr().out
+
+
+@pytest.mark.parametrize('topic', ['adhesion', 'ppes', 'shearstr'])
+def test_compare_is_incomplete_when_neither_side_has_a_required_topic(tmp_path, capsys, topic):
+    qe = interface_document()
+    del qe[topic]
+    status = compare_runs(tmp_path, qe, copy.deepcopy(qe))
+    assert status == 2, capsys.readouterr().out
+
+
+def test_compare_rejects_different_interfaces_with_the_same_cell(tmp_path, capsys):
+    assert compare_runs(tmp_path, interface_document('Ni'), interface_document('Fe')) == 1
+    assert 'comparable' in capsys.readouterr().err
+
+
+def test_compare_accepts_periodic_images_but_checks_positions_and_slab_assignment():
+    qe = interface_document()
+    mlip = copy.deepcopy(qe)
+    match = mlip['structure']['init']
+    interface = Structure.from_dict(match['interface'])
+    interface.translate_sites([0], [0, 0, 20], frac_coords=False, to_unit_cell=False)
+    match['interface'] = interface.as_dict()
+    assert check.interface_mismatch(qe, mlip) is None
+    interface.translate_sites([0], [0, 0, 2e-4], frac_coords=False, to_unit_cell=False)
+    match['interface'] = interface.as_dict()
+    assert 'positions' in check.interface_mismatch(qe, mlip)
+    interface.translate_sites([0], [0, 0, -2e-4], frac_coords=False, to_unit_cell=False)
+    interface.add_site_property('interface_region', ['top_slab', 'bot_slab'])
+    match['interface'] = interface.as_dict()
+    assert 'slabs' in check.interface_mismatch(qe, mlip)
+
+
+def test_reported_profiles_use_relative_energies_without_a_new_gate():
+    qe = interface_document()
+    mlip = copy.deepcopy(qe)
+    grid = mlip['pes_scf']['energy']['grid']['hs_unique_jm2']
+    for row in grid:
+        row[3] += 100.0
+    grid[1][3] += 0.3
+    ppes = mlip['ppes']['regular']['energy']['min_site']
+    for row in ppes['ppes_ev']:
+        row[1] += 3.0
+    for row in ppes['ppes_jm2']:
+        row[1] += 3.00408118875
+    rows = check.indicators(qe, mlip)
+    (middle,) = [row for row in rows if row[0] == 'pes_scf b - lowest (J/m^2)']
+    assert middle[3] == pytest.approx(0.3) and middle[-1] is None
+    profile = [row for row in rows if row[0].startswith('ppes ') and row[5] == 'reported']
+    assert profile and all(row[1] == pytest.approx(row[2]) for row in profile)
+    assert check.verdict(rows) == ('yes', 0)
+
+
+def test_identical_flat_surfaces_do_not_fail_a_relative_corrugation_limit():
+    doc = interface_document()
+    for row in doc['pes_scf']['energy']['grid']['hs_unique_jm2']:
+        row[-1] = -200.0
+    (corrugation,) = [row for row in check.indicators(doc, doc) if 'corrugation' in row[0]]
+    assert corrugation[1:3] == (0.0, 0.0) and corrugation[-1] is not False
+
+
+@pytest.mark.parametrize('zero_first_ppes', [False, True])
+def test_ppes_minimum_and_depth_do_not_depend_on_the_first_tabulated_energy(zero_first_ppes):
+    doc = interface_document(zero_first_ppes=zero_first_ppes)
+    result = check.ppes_minimum(doc, 'regular', 'min_site')
+    assert result == pytest.approx((2.0, 3.00408118875))
+
+
+@pytest.fixture
+def qe_source(prepared_run, tmp_path):
+    _, document, prepared_system = check.read_run(prepared_run)
+    qe = write_run(tmp_path / 'qe', 'qe', document)
+    _, _, system = check.read_run(qe)
+    source = next((prepared_system / 'pes').glob('*/structure_in.extxyz'))
+    original = read_structure(source)
+    final = original.copy()
+    final.translate_sites([0], [0, 0, 0.04], frac_coords=False, to_unit_cell=False)
+    cases = [('pes', 'site_a', final, 'converged'),
+             ('adhesion', 'interface_min', final, 'converged'),
+             ('adhesion', 'interface_max', final, 'max_steps'),
+             ('adhesion', 'bot_slab', final, 'converged')]
+    for step, label, structure, state in cases:
+        path = system / step / label
+        path.mkdir(parents=True)
+        (path / 'structure_out.extxyz').write_text(extxyz_text(structure), encoding='utf-8')
+        dump(path / 'record.json', {
+            'calc_id': f'{step}/{label}', 'engine': {'name': 'qe', 'program': 'pw.x'},
+            'status': {'parsing': 'ok', 'geometry': state},
+            'results': {'input': {'structure': original.as_dict()},
+                        'output': {'structure': structure.as_dict(),
+                                   'forces': [[100.0, -100.0, 0.02]] * len(structure)}},
+        })
+    return qe, system, document
+
+
+@pytest.fixture
+def optional_diagnostic(observed_check, prepared_run, qe_source, tmp_path):
+    qe, system, _ = qe_source
+    original = tree(system)
+    diagnostic = tmp_path / 'diagnostic'
+    assert check.main(['prepare', str(prepared_run), str(diagnostic), '--qe-run', qe,
+                       '--oom-repeat', '1', '--oom-copies', '1']) == 0
+    assert tree(system) == original
+    names = read(diagnostic / 'mlip_check.json')['cases']['qe_geometries']
+    out, plan = observed_check
+    plan['cases']['qe_geometries'] = names
+    dump(out / 'mlip_check.json', plan)
+    case = out / 'qe_geometries'
+    shutil.copytree(diagnostic / case.name, case)
+    for name in names:
+        folder = case / name
+        reference = read(folder / 'qe_reference.json')
+        structure = read_structure(folder / 'structure_in.extxyz')
+        result = read(first_result(out, plan, 'sp_batch'))
+        result.update(symbols=reference['symbols'], positions=reference['positions'],
+                      cell=structure.lattice.matrix.tolist(),
+                      forces=[[400.0, -400.0, 2.0]] * len(structure))
+        dump(folder / 'result.json', result)
+    return out, case, system, names
+
+
+def test_f1_copies_final_structures_and_compares_only_free_components(optional_diagnostic, capsys):
+    out, case, system, names = optional_diagnostic
+    assert set(names) == {'pes__site_a', 'adhesion__interface_min', 'adhesion__interface_max'}
+    for name in names:
+        step, label = name.split('__')
+        folder = case / name
+        source = system / step / label
+        assert (folder / 'structure_in.extxyz').read_bytes() == (
+            source / 'structure_out.extxyz').read_bytes()
+        assert read(folder / 'job.json')['calculation'] == 'scf'
+        reference = read(folder / 'qe_reference.json')
+        assert reference['step'] == step and reference['label'] == label
+        assert all(flags == [0, 0, 1] for flags in reference['if_pos'])
+    (case / 'wall.txt').write_text('2.0 6.0\n', encoding='utf-8')
+    assert check.main(['report', str(out)]) == 0
+    report = capsys.readouterr().out
+    (pes,) = [line for line in report.splitlines() if 'pes__site_a (' in line]
+    (maximum,) = [line for line in report.splitlines() if 'adhesion__interface_max (' in line]
+    assert 'z only' in pes and 'MLIP max |F| 2.0000' in pes and '1.9800' in pes
+    assert 'no difference with pw.x' in maximum and 'max_steps' in maximum
+    assert report.splitlines()[-1] == 'CHECK OF THE ENGINE: PASS'
+
+
+@pytest.mark.parametrize('condition', ['failed', 'missing', 'wrong_dtype'])
+def test_optional_f1_data_cannot_fail_an_otherwise_passing_engine_check(
+        optional_diagnostic, capsys, condition):
+    out, case, _, names = optional_diagnostic
+    path = case / names[0] / 'result.json'
+    (case / 'wall.txt').write_text('2.0 6.0\n', encoding='utf-8')
+    if condition == 'failed':
+        dump(path, {'ok': False, 'error': 'synthetic diagnostic failure'})
+    elif condition == 'missing':
+        path.unlink()
+    else:
+        result = read(path)
+        result['observed']['dtype'] = 'torch.float32'
+        dump(path, result)
+    status = check.main(['report', str(out)])
+    report = capsys.readouterr().out
+    assert status == 0, report
+    assert report.splitlines()[-1] == 'CHECK OF THE ENGINE: PASS'
+
+
+def test_f1_does_not_pair_qe_forces_with_a_different_final_structure(qe_source):
+    qe, system, document = qe_source
+    path = system / 'pes' / 'site_a' / 'structure_out.extxyz'
+    structure = read_structure(path)
+    structure.translate_sites([0], [0, 0, 0.1], frac_coords=False, to_unit_cell=False)
+    path.write_text(extxyz_text(structure), encoding='utf-8')
+    try:
+        _, references, _ = check.qe_geometry_calcs(qe, document, {'calculation': 'scf'})
+    except check.RunError:
+        return
+    assert references.get('pes__site_a', {}).get('forces') is None
+
+
+def test_f1_does_not_compare_forces_from_a_different_periodic_cell(optional_diagnostic, capsys):
+    out, case, _, _ = optional_diagnostic
+    (case / 'wall.txt').write_text('2.0 6.0\n', encoding='utf-8')
+    result_path = case / 'pes__site_a' / 'result.json'
+    result = read(result_path)
+    result['cell'][0][0] += 0.2
+    dump(result_path, result)
+    assert check.main(['report', str(out)]) == 0
+    lines = [line for line in capsys.readouterr().out.splitlines() if 'pes__site_a' in line]
+    assert lines and all('F MLIP - F pw.x' not in line for line in lines), lines
