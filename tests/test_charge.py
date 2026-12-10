@@ -60,7 +60,8 @@ from triboworkflow.cli.run import build_orchestrator, load_run
 from triboworkflow.core.settings import SettingsError
 from triboworkflow.core.store import (Attempt, AttemptFile, DensityRun, PrerequisiteError, Status,
                                       StoreError, SystemWriter, check_prerequisites, file_digest,
-                                      read_record, read_system, record_path, write_record)
+                                      fingerprint, read_record, read_system, record_path,
+                                      write_record)
 from triboworkflow.core.store.legacy import LegacyStore
 from triboworkflow.core.structures import read_structure
 from triboworkflow.engines.qe import density
@@ -854,7 +855,8 @@ def test_the_operations_of_the_settings_are_those_of_the_algebra(done_copy):
 
 def test_the_provenance_of_the_three_entries(done_run):
     run_dir, calc_ids, _, kind = done_run
-    document_ = read_system(system_dir(run_dir, SYSTEM))
+    sdir = system_dir(run_dir, SYSTEM)
+    document_ = read_system(sdir)
     inputs = inputs_of(run_dir)
     expected = charge.ChargeStep().provenance(run_dir, SYSTEM)
     assert expected.step == 'charge' and expected.parameters == inputs.parameters
@@ -864,9 +866,15 @@ def test_the_provenance_of_the_three_entries(done_run):
     for part, calc_id in zip(PARTS, calc_ids):
         digest = file_digest(calc_dir(run_dir, SYSTEM, calc_id) / 'density.filplot')
         assert expected.files[f'density_{part}'] == digest
+    origin = read_record(sdir, 'adhesion/interface_min')
+    upstream = {'interface': {'step': 'adhesion', 'calc_id': origin.calc_id,
+                              'engine': {'name': origin.engine.name, 'program': origin.engine.program},
+                              'energy_model': fingerprint(origin.energy_model)}}
+    assert expected.upstream == upstream
     for entry in charge.charge_leaves(kind, 'min_site'):
         stored = document_.provenance(entry)
         assert stored.fingerprint == expected.fingerprint
+        assert stored.upstream == upstream
         assert set(stored.results) == set(calc_ids)
         assert stored.results == {c: read_record(system_dir(run_dir, SYSTEM), c).results_digest
                                   for c in calc_ids}

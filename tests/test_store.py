@@ -323,7 +323,7 @@ def test_record_round_trip(system_dir):
     assert list(data) == ['schema_version', 'calc_id', 'system', 'step', 'label', 'calc_type',
                           'density', 'engine', 'energy_model', 'fingerprint', 'status',
                           'attempts', 'results', 'observed', 'files']
-    assert data['calc_id'] == 'pes_scf/aa' and data['schema_version'] == 6
+    assert data['calc_id'] == 'pes_scf/aa' and data['schema_version'] == 7
     assert data['density'] is False
     assert data['observed'] == {'ecutwfc': 40.0}
     assert list(data['attempts'][0]) == ['n', 'job_id', 'host', 'started', 'ended',
@@ -331,7 +331,8 @@ def test_record_round_trip(system_dir):
                                          'jobscript_digest', 'input', 'output', 'exit_code',
                                          'job_state', 'stop_reason',
                                          'clean_stop', 'parse_error', 'status', 'remedies',
-                                         'restart', 'outdir_removal', 'density']
+                                         'restart', 'outdir_removal', 'density', 'steps',
+                                         'fallback']
     assert data['attempts'][0]['input'] == {'path': 'attempts/1/run.pwi', 'digest': DIGEST}
     assert list(data['attempts'][0]['restart']) == list(RESTART_PARTS)
     assert data['attempts'][1] == {
@@ -342,7 +343,8 @@ def test_record_round_trip(system_dir):
         'clean_stop': None, 'parse_error': None,
         'status': {'process': None, 'scf': None, 'geometry': None, 'parsing': None,
                    'density': None},
-        'remedies': {}, 'restart': None, 'outdir_removal': None, 'density': None}
+        'remedies': {}, 'restart': None, 'outdir_removal': None, 'density': None,
+        'steps': None, 'fallback': None}
     assert store.read_record(system_dir, 'pes_scf/aa') == record
     store.write_record(system_dir, make_record(step='adhesion', label='top_slab'))
     assert [r.calc_id for r in store.iter_records(system_dir)] == ['adhesion/top_slab',
@@ -526,7 +528,7 @@ INVALID_RECORDS = [
     ('schema version 3', lambda d: d.update(schema_version=3)),
     ('schema version 4', lambda d: d.update(schema_version=4)),
     ('schema version 5', lambda d: d.update(schema_version=5)),
-    ('schema version 7', lambda d: d.update(schema_version=7)),
+    ('schema version 8', lambda d: d.update(schema_version=8)),
     ('density null', lambda d: d.update(density=None)),
     ('schema version bool', lambda d: d.update(schema_version=True)),
     ('calc_id', lambda d: d.update(calc_id='pes_scf/ab')),

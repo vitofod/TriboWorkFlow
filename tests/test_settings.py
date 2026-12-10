@@ -80,7 +80,7 @@ def test_interface_example_complete():
     assert settings.namelists.CONTROL['tprnfor'] is True
     assert [s.label for s in settings.atomic_species] == ['Cu', 'Al']
     assert settings.k_points.mode == 'kdens'
-    assert settings.interface.engine_for('pes') == 'qe'
+    assert settings.engine == 'qe'
 
 
 def test_single_input_template_placeholders():
@@ -321,12 +321,12 @@ def test_mlip_type_registered_later_is_valid(mlip_types_restored):
     assert settings_from_dict(data).mlip.type == 'GRACE'
 
 
-def test_mlip_engines_are_not_available_yet():
-    # The table is read, but the steps still run on QE only: mlip-ase and mlip-lammps come with the
-    # execution of the MLIP calculations.
-    assert ENGINES == ('qe',)
+def test_mlip_table_with_qe_engine():
+    # With qe the table is checked but not used: the calculations run pw.x.
+    assert ENGINES == ('qe', 'mlip-torchsim')
     settings = settings_from_dict(edited(WORKFLOW, {'mlip': MLIP}))
-    assert settings.interface.engine_for('pes') == 'qe'
+    assert settings.engine == 'qe'
+    assert settings.inactive_sections() == ['mlip']
 
 
 @pytest.mark.parametrize('k_points', [
@@ -438,10 +438,6 @@ def test_analysis_jobscript_placeholder():
     data = edited(WORKFLOW, {'execution.analysis.jobscript': ''})
     assert settings_from_dict(data).missing_values() == ['execution.analysis.jobscript']
 
-
-def test_engine_per_step():
-    settings = settings_from_dict(edited(WORKFLOW, {'interface.engines': {'ppes': 'qe'}}))
-    assert settings.interface.engine_for('ppes') == 'qe'
 
 
 # --- steps and groups ---------------------------------------------------------------
@@ -565,7 +561,7 @@ def test_ppes_does_not_change_the_other_tables():
     reference = settings_from_dict(WORKFLOW)
     assert settings.interface.adhesion == reference.interface.adhesion
     assert settings.interface.pes_scf == reference.interface.pes_scf
-    assert settings.interface.engine_for('ppes') == 'qe'
+    assert settings.engine == 'qe'
 
 
 def test_charge_defaults_are_the_command_line_of_the_original_workflow():
@@ -597,7 +593,7 @@ def test_charge_does_not_change_the_other_tables():
     reference = settings_from_dict(WORKFLOW)
     assert settings.interface.adhesion == reference.interface.adhesion
     assert settings.interface.ppes == reference.interface.ppes
-    assert settings.interface.engine_for('charge') == 'qe'
+    assert settings.engine == 'qe'
 
 
 def test_shear_defaults_are_the_values_that_the_original_workflow_used():
@@ -669,9 +665,6 @@ def test_shear_does_not_change_the_other_tables():
     assert settings.interface.ppes == reference.interface.ppes
     assert settings.interface.charge == reference.interface.charge
     assert settings.interface.pes_scf == reference.interface.pes_scf
-    # A step that only analyses has no engine.
-    with pytest.raises(SettingsError, match="'shear' is not allowed"):
-        settings_from_dict(edited(WORKFLOW, {'interface.engines': {'shear': 'qe'}}))
 
 
 def test_groups_optional():
@@ -747,7 +740,7 @@ ERRORS = [
     ('scalar-for-table', W, {'namelists': 5}, 'namelists', 'expected a table, got 5'),
     ('scalar-for-namelist', W, {f'{CONTROL}': 5}, CONTROL, 'expected a table, got 5'),
     ('missing-key', W, {'atomic_species[0].mass': DELETE}, 'atomic_species.mass', 'required key missing'),
-    ('missing-table', W, {'k_points': DELETE}, 'k_points', 'required key missing'),
+    ('missing-table', W, {'k_points': DELETE}, 'k_points', 'required by pw.x'),
     # namelists
     ('array-value', W, {f'{SYSTEM}.london_c6': [1.0, 2.0]}, f'{SYSTEM}.london_c6', 'one key per element'),
     ('table-value', W, {f'{SYSTEM}.hubbard': {'u': 1.0}}, f'{SYSTEM}.hubbard', 'one key per element'),
@@ -899,9 +892,9 @@ ERRORS = [
     ('ids-of-one-slab', W, {'interface.slabs[1].formula': 'Al', 'interface.slabs[1].name': 'b'},
      'interface.slabs[0].formula', 'give formula and name of both slabs'),
     ('miller-length', W, {'interface.slabs[0].miller': [1, 1]}, 'interface.slabs[0].miller', 'three values'),
-    ('engine', W, {'interface.engine': 'mace'}, 'interface.engine', 'not available yet'),
-    ('engines-step', W, {'interface.engines': {'shear': 'qe'}}, 'interface.engines', "'shear' is not allowed"),
-    ('engines-engine', W, {'interface.engines': {'pes': 'cp2k'}}, 'interface.engines.pes', 'not available yet'),
+    ('engine', W, {'interface.engine': 'mace'}, 'interface.engine', "'mace' is not allowed"),
+    ('engines-per-step', W, {'interface.engines': {'pes': 'qe'}}, 'interface.engines',
+     'one engine runs every calculation of the workflow'),
     ('set-bm-missing', W, {'interface.slabs[1].bulk_modulus': DELETE}, 'interface.slabs[1].bulk_modulus',
      'required with set_bm = true'),
     ('inter-params-key', W, {'interface.inter_params.vacuum': 15.0}, 'interface.inter_params.vacuum',
@@ -1146,10 +1139,9 @@ ERRORS = [
        'allowed keys: type, path, kwargs, version, fmax, maxsteps')
       for key in ('device', 'backend', 'head', 'default_dtype', 'model')],
     ('mlip-scalar', W, {'mlip': 'MACE'}, 'mlip', 'expected a table'),
-    # The MLIP engines are not available yet: [mlip] is read, but no step can use it.
-    ('engines-mlip', W, {'interface.engines': {'pes': 'mlip-ase'}}, 'interface.engines.pes',
-     'not available yet'),
-    ('engine-mlip', W, {'interface.engine': 'mlip-lammps'}, 'interface.engine', 'not available yet'),
+    # Of the MLIP engines only mlip-torchsim runs the calculations of a workflow.
+    ('engine-mlip', W, {'interface.engine': 'mlip-lammps'}, 'interface.engine',
+     "'mlip-lammps' is not allowed"),
 ]
 
 

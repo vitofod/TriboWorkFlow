@@ -109,10 +109,12 @@ def test_manifest_round_trip(tmp_path):
                     {'mixing_beta': 0.4}, True)
     digest = 'sha256:' + 'c' * 64
     data = manifest(calculations=LAUNCHES + (remedy,), jobscript_digest=digest).to_dict()
-    assert data['schema_version'] == 4 and data['jobscript_digest'] == digest
+    assert data['schema_version'] == 5 and data['jobscript_digest'] == digest
     assert data['pp_command'] is None
-    assert list(data) == ['schema_version', 'name', 'scheduler', 'run_command', 'pp_command',
-                          'jobscript_digest', 'walltime', 'max_seconds_margin', 'calculations']
+    assert data['engine'] == 'qe' and data['resources'] == {}
+    assert list(data) == ['schema_version', 'name', 'engine', 'scheduler', 'run_command',
+                          'pp_command', 'resources', 'jobscript_digest', 'walltime',
+                          'max_seconds_margin', 'calculations']
     assert data['calculations'][0] == {'system': 'Cu111_Al111', 'calc_id': 'pes_scf/aa', 'n': 1,
                                        'kind': 'initial', 'level': 1, 'values': {},
                                        'initial_values': {}, 'restart': False}
