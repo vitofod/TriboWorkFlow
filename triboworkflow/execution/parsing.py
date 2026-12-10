@@ -18,6 +18,9 @@ attempt. It is for the user to look at, nothing reads it: a trajectory that
 cannot be written leaves a warning in the log, and the parsing and the
 record never depend on it.
 
+``parse_mlip_calculation`` does the same for an MLIP calculation, from the
+``result.json`` of its executor (``engines/mlip/torchsim_engine.py``).
+
 ``with_parsed`` puts what it read in the record: the state ``parsing``, the
 results, ``observed``, the version printed (``Engine.version``) and, for an
 output that cannot be parsed, the reason in the attempt (``parse_error``).
@@ -120,6 +123,52 @@ def parse_calculation(path, calculation=None, energy_model=None):
             return dataclasses.replace(parsed, parsing='failed', results=None, structure=None,
                                        reason=f'{STRUCTURE_OUT_FILE} not written: {error}')
     return parsed
+
+
+def parse_mlip_calculation(path, energy_model):
+    """Results of the current attempt of an MLIP calculation, from its ``result.json``.
+
+    As ``parse_calculation`` for pw.x: the results are read only when the
+    executor ended and the geometry converged (``torchsim_engine.parse``), and
+    ``structure_out.extxyz`` is written when they are.
+
+    Parameters
+    ----------
+    path : path-like
+        Directory of the calculation, with ``job.json``, ``result.json`` and
+        ``structure_in.extxyz``.
+    energy_model : dict
+        Energy model of the record.
+
+    Returns
+    -------
+    parsed : triboworkflow.engines.qe.results.Parsed
+        ``'failed'`` with the reason, never an exception, when the files
+        cannot be read or the final structure cannot be written.
+    version : str or None
+        Version of the package of the model found by the executor
+        (``Engine.version``), None unless the results are read.
+    """
+    # Imported here: the MLIP engine is not needed by pw.x runs.
+    from triboworkflow.engines.mlip.torchsim_engine import parse
+
+    path = Path(path)
+    try:
+        structure = read_structure(path / STRUCTURE_IN_FILE, format='extxyz')
+        parsed, version = parse(path, structure, energy_model)
+    except StructureError as error:
+        return Parsed('failed', reason=f'input structure not read: {error}'), None
+    except Exception as error:  # the attempt is recorded whatever the reader does
+        logger.exception('%s: error of the reader of result.json', path)
+        return Parsed('failed', reason=f'result.json not read: {type(error).__name__}: '
+                                       f'{error}'), None
+    if parsed.parsing == 'ok':
+        try:
+            write_text(path / STRUCTURE_OUT_FILE, parsed.structure_text)
+        except (OSError, StructureError) as error:
+            return dataclasses.replace(parsed, parsing='failed', results=None, structure=None,
+                                       reason=f'{STRUCTURE_OUT_FILE} not written: {error}'), None
+    return parsed, version
 
 
 def write_trajectory(path, text):

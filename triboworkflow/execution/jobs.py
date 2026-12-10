@@ -9,10 +9,12 @@ the group and takes the calculations one at a time (``worker.py``). A group
 lives in ``<run>/jobs/<name>/`` (see ``layout.py``):
 
 - ``manifest.json``: the calculations, in the order the workers take them,
-  each with the attempt to run (``Launch``), and how to run them
-  (scheduler, command, command of the post-processing of the calculations
-  that give the charge density, digest of the jobscript of the user,
-  walltime of the step, time margin);
+  each with the attempt to run (``Launch``), and how to run them (engine
+  and its resources, scheduler, command, command of the post-processing of
+  the calculations that give the charge density, digest of the jobscript of
+  the user, walltime of the step, time margin). The calculations of a group
+  share one engine: pw.x runs them one at a time, ``mlip-torchsim`` all at
+  once with one command (``worker.py``);
 - ``jobscript.sh``: the jobscript of the user, copied unchanged, with one
   line added at the end that starts the worker on the manifest;
 - ``submitted.json``: the ids of the jobs submitted so far and, while a
@@ -69,17 +71,22 @@ from pathlib import Path
 
 from triboworkflow.core.guard import NotOnHPCError, hpc_only
 from triboworkflow.core.settings.schema import (ANALYSIS_JOB_STEPS, DEFAULT_WALLTIME,
+                                                ENGINE_RESOURCES, ENGINES,
                                                 slurm_time_min_option)
 from triboworkflow.core.store.atomic import check_json_value, read_json, write_json
 from triboworkflow.core.store.fingerprint import bytes_digest, check_fingerprint
 from triboworkflow.core.store.record import check_keys, check_name, read_record, split_calc_id
 
-from .layout import INPUT_FILE, PP_INPUT_FILE, calc_dir, job_dir, system_dir
+from triboworkflow.engines.base import adapter
+
+from .layout import PP_INPUT_FILE, calc_dir, job_dir, system_dir
 from .scheduler import JobSchedulerError
 
 logger = logging.getLogger(__name__)
 
-MANIFEST_VERSION = 4
+MANIFEST_VERSION = 5
+# Manifests read: one of version 4 has no engine and no resources, and is of pw.x.
+MANIFEST_READ_VERSIONS = (4, 5)
 MANIFEST_FILE = 'manifest.json'
 JOBSCRIPT_FILE = 'jobscript.sh'
 SUBMITTED_FILE = 'submitted.json'
@@ -107,8 +114,10 @@ LAUNCH_KINDS = ('initial', 'unchanged', 'remedy', 'manual')
 TIME_LIMIT_BETA = 0.5
 TIME_LIMIT_BETA_BELOW = 0.3
 
-_MANIFEST_KEYS = ('schema_version', 'name', 'scheduler', 'run_command', 'pp_command',
-                  'jobscript_digest', 'walltime', 'max_seconds_margin', 'calculations')
+_MANIFEST_KEYS = ('schema_version', 'name', 'engine', 'scheduler', 'run_command', 'pp_command',
+                  'resources', 'jobscript_digest', 'walltime', 'max_seconds_margin',
+                  'calculations')
+_MANIFEST_KEYS_SINCE_5 = ('engine', 'resources')
 _LAUNCH_KEYS = ('system', 'calc_id', 'n', 'kind', 'level', 'values', 'initial_values', 'restart')
 _ANALYSIS_KEYS = ('schema_version', 'name', 'system', 'step', 'scheduler', 'walltime',
                   'jobscript_digest')
@@ -274,6 +283,14 @@ class Manifest:
         Command of pp.x up to the input file, run after pw.x in the
         calculations that give the charge density; required when the group
         has one of them (``write_job``).
+    engine : str, optional
+        Engine of the calculations of the group (``schema.ENGINES``), the one
+        of their records: it tells the worker how to run them. ``'qe'`` by
+        default, and for a manifest of version 4.
+    resources : dict, optional
+        Resources of the engine (``[execution.engines.<engine>]``, e.g.
+        ``max_active`` and ``max_atoms`` of ``mlip-torchsim``), None where
+        not given; empty for ``qe``.
 
     Raises
     ------
@@ -289,12 +306,20 @@ class Manifest:
     calculations: tuple
     jobscript_digest: str | None = None
     pp_command: str | None = None
+    engine: str = 'qe'
+    resources: dict = field(default_factory=dict)
 
     def __post_init__(self):
         try:
             check_name(self.name, 'name')
         except ValueError as error:
             raise JobError(str(error)) from None
+        if self.engine not in ENGINES:
+            raise JobError(f'engine: {self.engine!r}; one of {", ".join(ENGINES)}')
+        allowed = ENGINE_RESOURCES.get(self.engine, ())
+        if not isinstance(self.resources, dict) or set(self.resources) - set(allowed):
+            raise JobError(f'resources: {self.resources!r}; the engine {self.engine} takes '
+                           f'{", ".join(allowed) or "none"}')
         for field_name in ('scheduler', 'run_command'):
             value = getattr(self, field_name)
             if not isinstance(value, str) or not value.strip():
@@ -326,7 +351,7 @@ class Manifest:
         object.__setattr__(self, 'calculations', calculations)
 
     @classmethod
-    def from_execution(cls, name, calculations, execution, walltime):
+    def from_execution(cls, name, calculations, execution, walltime, engine='qe'):
         """Manifest of a group from the ``[execution]`` settings.
 
         Parameters
@@ -340,28 +365,41 @@ class Manifest:
         walltime : int
             Walltime of the jobs, in seconds: the one of the step
             (``ExecutionParams.walltime_of``).
+        engine : str, optional
+            Engine of the calculations (``Settings.engine``); its resources
+            are those of ``[execution.engines.<engine>]``.
         """
         return cls(name=name, scheduler=execution.scheduler, run_command=execution.run_command,
                    walltime=walltime, max_seconds_margin=execution.max_seconds_margin,
-                   calculations=tuple(calculations), pp_command=execution.pp_command)
+                   calculations=tuple(calculations), pp_command=execution.pp_command,
+                   engine=engine, resources=execution.engine_resources(engine))
 
     def to_dict(self):
         """JSON object of the manifest."""
-        return {'schema_version': MANIFEST_VERSION, 'name': self.name,
+        return {'schema_version': MANIFEST_VERSION, 'name': self.name, 'engine': self.engine,
                 'scheduler': self.scheduler, 'run_command': self.run_command,
-                'pp_command': self.pp_command, 'jobscript_digest': self.jobscript_digest,
+                'pp_command': self.pp_command, 'resources': dict(self.resources),
+                'jobscript_digest': self.jobscript_digest,
                 'walltime': self.walltime, 'max_seconds_margin': self.max_seconds_margin,
                 'calculations': [launch.to_dict() for launch in self.calculations]}
 
     @classmethod
     def from_dict(cls, data, source=None):
-        """Manifest from its JSON object; ``source`` prefixes the error messages."""
+        """Manifest from its JSON object; ``source`` prefixes the error messages.
+
+        A manifest of version 4 has no ``engine`` and no ``resources``: its
+        calculations are of pw.x (``engine = 'qe'``, no resources).
+        """
         try:
-            check_keys(data, _MANIFEST_KEYS, 'manifest')
-            version = data['schema_version']
-            if type(version) is not int or version != MANIFEST_VERSION:
+            version = data.get('schema_version') if isinstance(data, dict) else None
+            if type(version) is not int or version not in MANIFEST_READ_VERSIONS:
                 raise JobError(f'schema_version: {version!r}; this version reads '
-                               f'{MANIFEST_VERSION}')
+                               f'{" and ".join(map(str, MANIFEST_READ_VERSIONS))}')
+            if version < 5:
+                check_keys(data, [k for k in _MANIFEST_KEYS if k not in _MANIFEST_KEYS_SINCE_5],
+                           'manifest')
+                data = {**data, 'engine': 'qe', 'resources': {}}
+            check_keys(data, _MANIFEST_KEYS, 'manifest')
             if not isinstance(data['calculations'], list):
                 raise JobError('calculations: a JSON array is required')
             calculations = [Launch.from_dict(calc) for calc in data['calculations']]
@@ -370,7 +408,8 @@ class Manifest:
                        max_seconds_margin=data['max_seconds_margin'],
                        calculations=tuple(calculations),
                        jobscript_digest=data['jobscript_digest'],
-                       pp_command=data['pp_command'])
+                       pp_command=data['pp_command'], engine=data['engine'],
+                       resources=data['resources'])
         except ValueError as error:  # JobError, and StoreError from check_keys
             raise JobError(f'{source}: {error}' if source else str(error)) from None
 
@@ -754,14 +793,16 @@ def write_job(run_dir, manifest, jobscript, python=None):
     Raises
     ------
     JobError
-        If a calculation has no ``input.pwi``, one that gives the charge
-        density has no ``input.ppi`` or the manifest no ``pp_command``, the
-        jobscript is missing or the group already exists.
+        If a calculation has no prepared input of the engine of the group
+        (``input.pwi`` for pw.x), one that gives the charge density has no
+        ``input.ppi`` or the manifest no ``pp_command``, the jobscript is
+        missing or the group already exists.
     """
+    input_file = adapter(manifest.engine).input_file
     missing = [f'{c.system}/{c.calc_id}' for c in manifest.calculations
-               if not (calc_dir(run_dir, c.system, c.calc_id) / INPUT_FILE).is_file()]
+               if not (calc_dir(run_dir, c.system, c.calc_id) / input_file).is_file()]
     if missing:
-        raise JobError(f'calculations without {INPUT_FILE} in {run_dir}: {", ".join(missing)}')
+        raise JobError(f'calculations without {input_file} in {run_dir}: {", ".join(missing)}')
     density = [c for c in manifest.calculations if _gives_density(run_dir, c)]
     names = ', '.join(f'{c.system}/{c.calc_id}' for c in density)
     if density and manifest.pp_command is None:

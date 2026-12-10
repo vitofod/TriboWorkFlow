@@ -281,8 +281,9 @@ set_bm = true
   pass are reused even if their step is no longer listed, so a run can be
   extended later (`steps = ["ppes"]` after `adhesion` is done).
   Reasonable first run: `["match", "pes_scf"]`.
-- `engine`: `"qe"`, the only engine. `engines = { pes = "qe" }` is the same
-  per step.
+- `engine`: `"qe"` (pw.x) or `"mlip-torchsim"` (an MLIP in batches on one
+  GPU, see 5.15), one engine for every step of the run. This guide follows
+  `"qe"`.
 - `set_bm`: with `true` the strain of each slab to the common cell is weighted
   by the bulk moduli of the two materials (then `bulk_modulus` in GPa is
   required for both); with `false` the weights come from `inter_params`
@@ -640,7 +641,13 @@ of the section of each step go over these.
 
 ### 5.15 `[mlip]`
 
-Optional; read and checked, but **no step uses it yet**. Leave it out.
+Only with `engine = "mlip-torchsim"`: the model of every calculation of the
+run, with `version` required. Then `[namelists.*]`, `[[atomic_species]]`,
+`[k_points]`, `[qe]` and `pp_command` are not read (do not fill them in),
+`run_command` is the Python of the environment of the MLIP, and `charge`
+cannot run. Keys and rules: [configuration.md](configuration.md), `[mlip]`
+and *The engine*; how the calculations run: [mlip_torchsim.md](mlip_torchsim.md).
+With `qe` leave it out.
 
 ### Which tables each step needs
 

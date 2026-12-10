@@ -6,10 +6,17 @@
 A settings file describes either one calculation (``[structure]``) or the
 interface workflow (``[interface]``), together with the pw.x template
 (``[namelists]``, ``[[atomic_species]]``, ``[k_points]``), the pw.x expected
-(``[qe]``: version) and, optionally,
-the execution on HPC (``[execution]``) and the MLIP model (``[mlip]``, read
-and checked but not used by any step yet). ``loader.py`` fills the dataclasses
+(``[qe]``: version), the MLIP model (``[mlip]``) and, optionally, the
+execution on HPC (``[execution]``). ``loader.py`` fills the dataclasses
 from the TOML tables with dacite and then runs their ``check`` methods.
+
+One engine runs every calculation of a workflow (``[interface] engine``,
+``ENGINES``): energies of different engines are never combined. With ``qe``
+the tables of pw.x are required and ``[mlip]`` is not used; with an MLIP
+engine ``[mlip]`` is required and the tables of pw.x (``QE_TABLES``) may be
+left out: when given (e.g. in a file copied from a pw.x run) they are not
+read, nor checked (``Settings.unused_tables``, ``Settings.inactive_sections``).
+A single calculation (``[structure]``) always runs pw.x.
 
 The namelists are passed to pw.x as given: pw.x applies its own defaults to
 the keys left out and judges the values. The checks only cover what the code
@@ -52,7 +59,15 @@ AUTO = 'auto'
 NAMELISTS = ('CONTROL', 'SYSTEM', 'ELECTRONS', 'IONS')
 # Scheduler names of Xsorb's SCHEDULER_CONFIG (xsorb/io/scheduler.py:13-71).
 SCHEDULERS = ('slurm', 'pbs', 'torque', 'lsf', 'sge', 'htcondor', 'condor')
-ENGINES = ('qe',)
+# Engines of the calculations of a workflow: pw.x, or an MLIP evaluated in batches on one GPU
+# with TorchSim. Each MLIP engine has its backend (engines/mlip/registry.py) and the resources
+# that [execution.engines.<engine>] may give it: the most calculations in the GPU at the same
+# time and the most atoms of a sub-batch (None: no limit; engines/mlip/torchsim_job.py).
+ENGINES = ('qe', 'mlip-torchsim')
+MLIP_BACKENDS = {'mlip-torchsim': 'torchsim'}
+ENGINE_RESOURCES = {'mlip-torchsim': ('max_active', 'max_atoms')}
+# Tables of pw.x: required with the engine qe and with [structure], not read with an MLIP.
+QE_TABLES = ('namelists', 'atomic_species', 'k_points', 'qe')
 # Releases of pw.x (major.minor) the workflow is built and tested for: any
 # 7.1.x, 7.2.x, 7.3.x. Other versions are accepted with a warning, as their
 # outputs are read (engines/qe/status.py).
@@ -169,6 +184,8 @@ GENERATED_SYSTEM_KEYS = {
 
 # Hints for keys that are not part of the other tables.
 KEY_HINTS = {
+    'engines': 'one engine runs every calculation of the workflow, the one of [interface] engine: '
+               'energies of different engines are never combined',
     'london_c6': 'write "london_c6(i)" in [namelists.SYSTEM], i = position of the species '
                  'in [[atomic_species]], counted from 1',
     'london_rvdw': 'write "london_rvdw(i)" in [namelists.SYSTEM], i = position of the species '
@@ -617,11 +634,12 @@ class QEParams:
 class MlipParams:
     """``[mlip]``: the MLIP model of the calculations that use one.
 
-    One model for the whole run. The table is read and checked, but no step uses it yet.
-    The types of model are those of ``triboworkflow.engines.mlip.registry``. The file of the
-    model is not looked at: it is on the machine that runs the calculations, which is not the
-    one that reads the settings. ``type``, ``path`` and ``kwargs`` enter the energy model
-    of the calculations as written.
+    One model for the whole run, required with an MLIP engine (``ENGINES``); with ``qe`` it
+    is checked but not used. The types of model are those of
+    ``triboworkflow.engines.mlip.registry``. The file of the model is not looked at: it is
+    on the machine that runs the calculations, which is not the one that reads the settings.
+    ``type``, ``path``, ``kwargs`` and ``version`` enter the energy model of the calculations
+    as written.
 
     Attributes
     ----------
@@ -632,11 +650,11 @@ class MlipParams:
     kwargs : dict
         Keyword arguments of the function that loads the model, passed as written. Not
         allowed: ``device`` and the path of the model for the types that take them. The
-        keys that the backend requires, e.g. ``default_dtype`` of MACE with ASE, are checked
-        when a step chooses the backend (``registry.check_model``), not here.
+        keys that the backend of the engine requires, e.g. ``default_dtype`` of MACE with
+        TorchSim, are checked with the engine (``Settings.check``, ``registry.check_model``).
     version : str or None
         Version of the package that loads the model, as pip prints it: ``major.minor``
-        (every ``major.minor.x``) or ``major.minor.patch``.
+        (every ``major.minor.x``) or ``major.minor.patch``. Required with an MLIP engine.
     fmax : float
         Largest force on an atom, in eV/angstrom, below which a relaxation stops.
     maxsteps : int
@@ -808,12 +826,17 @@ class ExecutionParams:
         walltime and the name of each job are options of the submission
         (``[execution.<step>]``, ``jobs.job_name``).
     run_command : str
-        Command up to the input file, e.g. ``mpirun -np 32 pw.x -nk 4``.
+        Command of the engine of ``[interface] engine``. With ``qe``, pw.x up
+        to the input file, e.g. ``mpirun -np 32 pw.x -nk 4``. With
+        ``mlip-torchsim``, the Python of the environment of the MLIP, e.g.
+        ``/path/to/mlip-env/bin/python``: the worker adds the executor of the
+        batches and the file of the batch. ``triboworkflow check`` shows the
+        command as it runs.
     pp_command : str or None
         Command of pp.x up to the input file, e.g. ``mpirun -np 32 pp.x``:
         the worker runs it after pw.x in the calculations that also give the
         charge density. Required only when such calculations are prepared or
-        submitted.
+        submitted; not used with an MLIP engine.
     polling_interval : int
         Seconds between two passes of the orchestrator.
     groups : int or None
@@ -846,6 +869,12 @@ class ExecutionParams:
     analysis : AnalysisParams or None
         Jobscript and submission options of the analyses in a job
         (``ANALYSIS_JOB_STEPS``); None: they use ``jobscript``.
+    engines : dict
+        ``[execution.engines.<engine>]``: resources of an engine, outside the
+        fingerprint of the calculations. Only ``mlip-torchsim``, with
+        ``max_active`` (most calculations in the GPU at the same time) and
+        ``max_atoms`` (most atoms of a sub-batch), integers >= 1, each
+        optional (no limit: ``engine_resources``).
     pes, pes_scf, adhesion, ppes, charge, match, plotpes, plotpes_scf, shear : StepJobsParams
         ``[execution.<step>]``: walltime of the jobs of the step, their
         submission options and, for the steps that run calculations, their
@@ -863,6 +892,7 @@ class ExecutionParams:
     max_walltime: str = DEFAULT_WALLTIME
     pp_command: str | None = None
     analysis: AnalysisParams | None = None
+    engines: dict[str, dict[str, Any]] = field(default_factory=dict)
     pes: StepJobsParams = field(default_factory=StepJobsParams)
     pes_scf: StepJobsParams = field(default_factory=StepJobsParams)
     adhesion: StepJobsParams = field(default_factory=StepJobsParams)
@@ -886,6 +916,16 @@ class ExecutionParams:
         _positive(f'{path}.job_report_wait', self.job_report_wait)
         if self.max_jobs is not None:
             _positive(f'{path}.max_jobs', self.max_jobs)
+        for engine, resources in self.engines.items():
+            _choice(f'{path}.engines', engine, tuple(ENGINE_RESOURCES),
+                    ': only these engines take resources here')
+            for key, value in resources.items():
+                where = f'{path}.engines.{engine}.{key}'
+                if key not in ENGINE_RESOURCES[engine]:
+                    raise SettingsError(where, 'unknown key (allowed keys: '
+                                        f'{", ".join(ENGINE_RESOURCES[engine])})')
+                if type(value) is not int or value < 1:
+                    raise SettingsError(where, f'an integer >= 1 is required, got {value!r}')
         value = self.max_walltime
         if (not isinstance(value, str) or not WALLTIME_FORMAT.fullmatch(value)
                 or walltime_seconds(value) == 0):
@@ -951,6 +991,12 @@ class ExecutionParams:
         """Jobs per group of ``step``: its own ``groups``, else ``[execution].groups``; or None."""
         own = getattr(self, step).groups if step in STEPS_WITH_ENGINE else None
         return own if own is not None else self.groups
+
+    def engine_resources(self, engine):
+        """Resources of ``[execution.engines.<engine>]``, each key of ``ENGINE_RESOURCES``;
+        None for a key not given (no limit). Empty for an engine without resources (``qe``)."""
+        given = self.engines.get(engine, {})
+        return {key: given.get(key) for key in ENGINE_RESOURCES.get(engine, ())}
 
     def with_groups(self, groups, override):
         """A copy with ``groups`` jobs per group.
@@ -1430,9 +1476,9 @@ class InterfaceParams:
     set_bm : bool
         Whether the strain weights are the bulk moduli of the two materials.
     engine : str
-        Engine of the steps that run calculations.
-    engines : dict
-        Engine per step, overriding ``engine``.
+        Engine of every calculation of the workflow, one of ``ENGINES``: the
+        energies of different engines are never combined. ``charge`` needs
+        the charge density of pw.x, so it runs with ``qe`` only.
     inter_params : InterParams
     pes_scf : PesScfParams
         Slabs of the static PES, used by the step ``pes_scf``.
@@ -1450,27 +1496,12 @@ class InterfaceParams:
     steps: list[str]
     set_bm: bool = True
     engine: str = 'qe'
-    engines: dict[str, str] = field(default_factory=dict)
     inter_params: InterParams = field(default_factory=InterParams)
     pes_scf: PesScfParams = field(default_factory=PesScfParams)
     adhesion: AdhesionParams = field(default_factory=AdhesionParams)
     ppes: PpesParams = field(default_factory=PpesParams)
     charge: ChargeParams = field(default_factory=ChargeParams)
     shear: ShearParams = field(default_factory=ShearParams)
-
-    def engine_for(self, step):
-        """Engine of a step that runs calculations.
-
-        Parameters
-        ----------
-        step : str
-            One of ``STEPS_WITH_ENGINE``.
-
-        Returns
-        -------
-        str
-        """
-        return self.engines.get(step, self.engine)
 
     def check(self, path):
         """Validate the table; errors name ``path``."""
@@ -1495,11 +1526,11 @@ class InterfaceParams:
                                                           f'allowed: {", ".join(INTERFACE_STEPS)}')
             if step in self.steps[:i]:
                 raise SettingsError(f'{path}.steps[{i}]', f'repeated step {step!r}')
-        later = '; MLIP and CP2K engines are not available yet'
-        _choice(f'{path}.engine', self.engine, ENGINES, later)
-        for step, engine in self.engines.items():
-            _choice(f'{path}.engines', step, STEPS_WITH_ENGINE)
-            _choice(f'{path}.engines.{step}', engine, ENGINES, later)
+        _choice(f'{path}.engine', self.engine, ENGINES)
+        if self.engine != 'qe' and 'charge' in self.steps:
+            raise SettingsError(f'{path}.steps[{self.steps.index("charge")}]',
+                                f'charge needs the electron density that pw.x computes: it runs '
+                                f'with engine = "qe" only, not with {self.engine!r}')
         if self.adhesion.type == 'short' and not self.pes_scf.short:
             raise SettingsError(f'{path}.adhesion.type', "'short' starts from the reduced slabs of "
                                 'the static surface: set short = true in [interface.pes_scf]')
@@ -1520,7 +1551,9 @@ class Settings:
     Attributes
     ----------
     atomic_species : list of Species
-    k_points : KPoints
+        Required, with at least one species, with ``qe`` and ``[structure]``.
+    k_points : KPoints or None
+        Required with ``qe`` and ``[structure]``.
     namelists : Namelists
     structure : StructureParams or None
         Given for a single calculation.
@@ -1533,13 +1566,13 @@ class Settings:
     qe : QEParams
         Expected version of pw.x.
     mlip : MlipParams or None
-        The MLIP model, when the run uses one.
+        The MLIP model, required with an MLIP engine.
     source : pathlib.Path or None
         File the settings were read from, set by the loader.
     """
 
-    atomic_species: list[Species]
-    k_points: KPoints
+    atomic_species: list[Species] = field(default_factory=list)
+    k_points: KPoints | None = None
     namelists: Namelists = field(default_factory=Namelists)
     structure: StructureParams | None = None
     interface: InterfaceParams | None = None
@@ -1552,12 +1585,49 @@ class Settings:
     # What the loader read from the structure files for the "auto" species, one sentence each.
     species_read: list[str] = field(default_factory=list, init=False, repr=False, compare=False)
 
+    @property
+    def engine(self):
+        """Engine of the calculations: ``[interface] engine``, ``'qe'`` for ``[structure]``."""
+        return self.interface.engine if self.interface is not None else 'qe'
+
+    def unused_tables(self):
+        """Tables not read with the engine of the settings: ``QE_TABLES`` with an MLIP.
+
+        Their ``check`` and ``advice`` do not run (``loader.validate``) and their
+        placeholders are not missing values.
+        """
+        return QE_TABLES if self.engine != 'qe' else ()
+
+    def inactive_sections(self):
+        """Sections given in the settings that the engine does not use.
+
+        Returns
+        -------
+        list of str
+            TOML paths, e.g. ``['namelists', 'k_points', 'execution.pp_command']``
+            with an MLIP, ``['mlip']`` with ``qe``; for a note of ``triboworkflow
+            check``. Empty for ``[structure]``, whose calculation runs pw.x.
+        """
+        if self.interface is None:
+            return []
+        engines = self.execution.engines if self.execution is not None else {}
+        inactive = [f'execution.engines.{name}' for name in engines if name != self.engine]
+        if self.engine == 'qe':
+            return (['mlip'] if self.mlip is not None else []) + inactive
+        given = {'namelists': any(getattr(self.namelists, name) for name in NAMELISTS),
+                 'atomic_species': bool(self.atomic_species),
+                 'k_points': self.k_points is not None,
+                 'qe': self.qe != QEParams()}
+        given['execution.pp_command'] = (self.execution is not None
+                                         and self.execution.pp_command is not None)
+        return [name for name, present in given.items() if present] + inactive
+
     def check(self, path=''):
         """Validate the checks that involve several tables."""
         if (self.structure is None) == (self.interface is None):
             raise SettingsError('', 'give either [structure] (one calculation) '
                                     'or [interface] (interface workflow)')
-        if self.interface is not None:
+        if self.interface is not None and self.engine == 'qe':
             for key in self.namelists.CONTROL:
                 if key_name(key) in PER_CALCULATION:
                     raise SettingsError(f'namelists.CONTROL.{key}', 'not allowed in a workflow: '
@@ -1567,12 +1637,15 @@ class Settings:
                                         'the worker sets it before each run, from the walltime '
                                         'of the step ([execution.<step>] walltime) minus '
                                         '[execution].max_seconds_margin')
-            if any(self.interface.engine_for(step) == 'qe' for step in self.interface.steps
-                   if step in STEPS_WITH_ENGINE):
+            if any(step in STEPS_WITH_ENGINE for step in self.interface.steps):
                 _required('qe.version', self.qe.version, 'by the steps that run pw.x: the '
                           'version expected on the HPC, e.g. "7.2" or "7.3.1"')
-            if self.execution is not None:
-                self.execution.check_margin(self.interface.steps, 'execution')
+        if self.interface is not None and self.execution is not None:
+            self.execution.check_margin(self.interface.steps, 'execution')
+        if self.engine != 'qe':
+            self._check_mlip()
+            return
+        _required('k_points', self.k_points, 'by pw.x: the k-points of the calculations')
         if not self.atomic_species:
             raise SettingsError('atomic_species', 'give at least one species')
         seen = {}
@@ -1582,6 +1655,20 @@ class Settings:
                                     f'atomic_species[{seen[species.label]}]')
             seen[species.label] = i
 
+    def _check_mlip(self):
+        """With an MLIP engine: ``[mlip]`` with ``version`` and the keys its backend requires."""
+        # Imported here so that the core does not depend on the engines.
+        from triboworkflow.engines.mlip.registry import ModelError, check_model
+        reason = f'with engine = {self.engine!r}'
+        _required('mlip', self.mlip, f'{reason}: the model of the calculations')
+        _required('mlip.version', self.mlip.version, f'{reason}: the version of the package of '
+                  'the model expected on the HPC, e.g. "0.3.14"; it enters the energy model')
+        try:
+            check_model(self.mlip.type, self.mlip.path, self.mlip.kwargs,
+                        backend=MLIP_BACKENDS[self.engine])
+        except ModelError as error:
+            raise SettingsError(f'mlip.{error.key}', error.message) from None
+
     def missing_values(self):
         """TOML paths of the placeholders.
 
@@ -1590,13 +1677,19 @@ class Settings:
         list of str
             Paths of the empty strings, of ``ecutwfc``/``ecutrho`` equal to 0
             and of the mass or pseudopotential still ``"auto"`` (they are
-            read from the structure files by ``load_settings``).
+            read from the structure files by ``load_settings``). The tables
+            not read with the engine (``unused_tables``) have none.
         """
+        unused = self.unused_tables()
         missing = []
         for path, node in walk(self, children_first=False):
+            if table_of(path) in unused:
+                continue
             for f in fields(node):
                 if f.init and getattr(node, f.name) == '':
                     missing.append(join(path, f.name))
+        if unused:
+            return missing
         for i, species in enumerate(self.atomic_species):
             for name in ('mass', 'pseudopotential'):
                 if getattr(species, name) == AUTO:
@@ -1625,6 +1718,11 @@ class Settings:
 def join(path, name):
     """Dotted TOML path of ``name`` inside ``path``."""
     return f'{path}.{name}' if path else name
+
+
+def table_of(path):
+    """Top-level table of a TOML path, e.g. ``'atomic_species'`` for ``'atomic_species[0].mass'``."""
+    return re.split(r'[.\[]', path, maxsplit=1)[0]
 
 
 def walk(obj, path='', children_first=True):

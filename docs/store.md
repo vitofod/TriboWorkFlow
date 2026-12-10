@@ -38,12 +38,12 @@ MLIP) never run locally.
 
 | Key | Content |
 |---|---|
-| `schema_version` | 6 |
+| `schema_version` | 7 (a record of schema 6 is read too: its attempts have no `steps` nor `fallback`, read as null) |
 | `calc_id` | `<step>/<label>`: the directory of the calculation within the system |
 | `system`, `step`, `label` | names of the three directories; no `/`, `\`, NUL, `.` or `..` |
 | `calc_type` | kind of calculation, which fixes its constraints |
 | `density` | true when the calculation also gives the charge density, written by a post-processing program after the engine (pp.x after pw.x, [qe_charge.md](qe_charge.md)); false otherwise |
-| `engine` | `name`, `program`, `version` (as printed in the output; null until read) |
+| `engine` | `name` (`qe`, `mlip-torchsim`), `program` (`pw.x`, `torchsim_run.py`), `version` (as printed in the output; for an MLIP the version of the package of the model found by the executor; null until read) |
 | `energy_model` | written by the engine, not empty: pseudopotentials and their digests or the MLIP model, cutoffs, k-points, smearing, spin, vdW; a null marks a part not known |
 | `fingerprint` | `sha256:` and 64 hex digits: digest of the normalized input (with the post-processing, for a calculation that gives the charge density) and of the energy model |
 | `status` | `process`, `scf`, `geometry`, `parsing`, `density`, each null until known |
@@ -52,15 +52,15 @@ MLIP) never run locally.
 | `observed` | what the output tells of the energy model, with the keys and the form of `energy_model` (written by the parser), or null; never null once `parsing` is `ok`, empty if the engine observes nothing |
 | `files` | `{role: file name}` relative to the calculation directory |
 
-Unknown or missing keys, another schema version and invalid values are
-errors, with the file in the message.
+Unknown or missing keys, a schema version other than 6 and 7 and invalid
+values are errors, with the file in the message.
 
 States:
 
 | State | Values |
 |---|---|
 | `process` | `pending`, `running`, `ended`, `crashed`, `killed` |
-| `scf` | `converged`, `not_converged` |
+| `scf` | `converged`, `not_converged`, `n/a` (an engine without SCF cycle: an MLIP) |
 | `geometry` | `converged`, `not_converged` (the run is over without convergence), `max_steps`, `n/a` (no relaxation) |
 | `parsing` | `ok`, `failed` |
 | `density` | `ok` (written and complete), `failed`; always null for a calculation without `density` |
@@ -72,7 +72,7 @@ one word:
 |---|---|
 | `pending` | `process` `pending` (queued) |
 | `running` | `process` `running` |
-| `completed` | `process` `ended`, `scf` `converged`, `geometry` `converged` or `n/a` |
+| `completed` | `process` `ended`, `scf` and `geometry` each `converged` or `n/a` |
 | `not_converged` | `process` `ended` otherwise, whichever part did not converge |
 | `crashed` | `process` `crashed` or `killed` |
 | `unknown` | `process` null |
@@ -81,8 +81,8 @@ It describes the calculation, not the reading of its output nor the
 post-processing (`parsing` and `density` do not enter it); the separate
 states tell the details.
 
-A record is complete when `process` is `ended`, `scf` is `converged`,
-`geometry` is `converged` or `n/a`, `parsing` is `ok` and, for a calculation
+A record is complete when `process` is `ended`, `scf` and `geometry` are each
+`converged` or `n/a`, `parsing` is `ok` and, for a calculation
 that gives the charge density, `density` is `ok`. `can_reuse(record,
 fingerprint)` is true only for a complete record with results, with that
 fingerprint, with an energy model fully known and with an output that agrees
@@ -111,7 +111,10 @@ apart. For pw.x (`engines/qe/results.py`) `observed` holds the version, with
 as many components as the version expected (`7.3` stands for every `7.3.x`,
 `7.3.1` for that one only), and for each species its label, the name of its
 UPF file, its checksum and the path printed; the checksum and the path are
-provenance, not in the energy model, so they are never compared.
+provenance, not in the energy model, so they are never compared. For an MLIP
+(`engines/mlip/torchsim_engine.py`) `observed` holds the version of the
+package of the model, in the same form, next to what the executor records in
+`result.json` (the versions of the packages, the device, the `dtype`).
 
 `record.results_digest` identifies the results themselves: a calculation run
 again with the same input, or an output read again, that gives different
@@ -144,6 +147,8 @@ source establishes it:
 | `restart` | for an attempt launched to continue the previous one, what its output says it read from the files of that one: `positions`, `density`, `wavefunctions`, `scf_iteration`, `bfgs_history`, each true, false or null (not told), and `same_parallelization` (the parallelization printed equals that of the previous attempt; null if either is not known); null for any other attempt | output |
 | `outdir_removal` | for an attempt from scratch after the first, the removal of the directories the engine writes (`outdir`, and `wfcdir` when given) before the run: `started` (begun, its end not recorded), `removed`, `absent` (nothing to remove) or `failed` (the attempt did not run); null for a first attempt or a restart | worker |
 | `density` | for a calculation that gives the charge density, once its post-processing started: `program` (e.g. `pp.x`), `command` (up to the input file), `input`, `output` and `density` (the file of the charge density) as `{"path", "digest"}` or null, `exit_code`, and `error` (why the density is not usable; given if and only if `status.density` is `failed`); null otherwise, and required once `status.density` is known | worker, archiving |
+| `steps` | for a relaxation of an MLIP engine, the steps of each optimizer, by name, and their sum, e.g. `{"BFGSLineSearch": 40, "FIRE2": 0, "total": 40}`; null for pw.x, a single point, or before the end of the attempt | output |
+| `fallback` | for such a relaxation, why the second optimizer ran (`max_steps`, `line_search_failed`); null if it did not | output |
 
 The exit code, the state of the job and the reason of the stop are kept
 apart and never derived from one another; the states of the calculation
@@ -176,14 +181,17 @@ digests the bytes of a file in the same form.
 `system.json` (`system.py`):
 
 ```json
-{"schema_version": 1,
+{"schema_version": 2,
  "document": {"mid": "...", "structure": {}, "pes_scf": {}, "...": "..."},
  "provenance": [{"path": ["pes_scf", "energy"], "step": "pes_scf",
                  "parameters": {}, "calculations": {"pes_scf/aa": "sha256:..."},
                  "inputs": {"highsym": "sha256:..."}, "files": {},
-                 "results": {"pes_scf/aa": "sha256:..."},
+                 "results": {"pes_scf/aa": "sha256:..."}, "upstream": {},
                  "fingerprint": "sha256:..."}]}
 ```
+
+A `system.json` of schema 1 is read too: its provenance has no `upstream`,
+read as empty.
 
 `document` holds the data of the system with the historic keys of the
 workflows (`structure`, `comp_params`, `inter_params`, `highsym`, `pes`,
@@ -199,7 +207,7 @@ than a dict (null included) is an error, and nothing is changed.
 
 ### Provenance and completed steps
 
-`Provenance.build(step, parameters, calculations, inputs, files)` describes
+`Provenance.build(step, parameters, calculations, inputs, files, upstream)` describes
 what an entry was computed from:
 
 - `parameters`: processing parameters of the analysis (interpolation and MEP
@@ -208,7 +216,17 @@ what an entry was computed from:
 - `inputs`: data read from other entries, stored as digests of their content;
 - `files`: files read, stored as digests of their bytes under names chosen by
   the step, so a moved file with the same content counts as the same;
-- `results`: `{calc_id: results_digest}` of the results actually consumed.
+- `results`: `{calc_id: results_digest}` of the results actually consumed;
+- `upstream`: for each structure or site read from the entries of a previous
+  step, by the name of the input, where it comes from (`upstream_item`):
+  `step`, `calc_id` of the calculation that gave it, `engine` (`name` and
+  `program` of its record) and `energy_model`, the fingerprint of the energy
+  model of its record. `adhesion` records the calculations of the PES (`min`
+  and `max` with `pes`; `min_site`, `max_site`, and with `short`
+  `min_input` and `max_input`, with `pes_scf`); `ppes` and `charge` the
+  calculation of the adhesion that gave `interface`. The slabs and shifts of
+  `match` come from no calculation. `upstream` documents where the data come
+  from and is not in the fingerprint: the content read already is.
 
 `Provenance.build` gives the provenance expected now, which is known before
 any result (preparation computes it). After the analysis,

@@ -38,7 +38,7 @@ from dacite import (Config, DaciteError, MissingValueError, WrongTypeError,
                     from_dict)
 
 from .schema import (KEY_HINTS, TYPE_HINTS, GenerationParams, Settings, SettingsError, join,
-                     walk)
+                     table_of, walk)
 
 logger = logging.getLogger(__name__)
 
@@ -62,7 +62,8 @@ def load_settings(path):
         the species written ``"auto"`` are those of the structure files
         (``triboworkflow.core.structures.resolve_species``), and
         ``species_read`` tells where each one was read; each sentence is
-        logged once per process.
+        logged once per process. With an MLIP engine ``[[atomic_species]]`` is
+        not read and ``"auto"`` stays as written.
 
     Raises
     ------
@@ -88,10 +89,13 @@ def load_settings(path):
     except SettingsError as error:
         raise SettingsError(error.path, error.message, path) from None
     settings.source = path
-    try:
-        settings.species_read = resolve_species(settings)
-    except (StructureError, OSError) as error:
-        raise SettingsError('atomic_species', str(error), path) from None
+    # The species of an MLIP calculation are those of its structure: "auto" is resolved for
+    # pw.x only.
+    if 'atomic_species' not in settings.unused_tables():
+        try:
+            settings.species_read = resolve_species(settings)
+        except (StructureError, OSError) as error:
+            raise SettingsError('atomic_species', str(error), path) from None
     for sentence in settings.species_read:
         if sentence not in _SPECIES_LOGGED:
             _SPECIES_LOGGED.add(sentence)
@@ -139,6 +143,9 @@ def settings_from_dict(data):
 def validate(settings):
     """Run every check of the schema, innermost tables first, and log its advice.
 
+    The tables that the engine does not read (``Settings.unused_tables``, the
+    tables of pw.x with an MLIP) are neither checked nor advised.
+
     Parameters
     ----------
     settings : Settings
@@ -148,10 +155,12 @@ def validate(settings):
     SettingsError
         At the first check that fails.
     """
-    for path, node in walk(settings):
+    unused = settings.unused_tables()
+    nodes = [(path, node) for path, node in walk(settings) if table_of(path) not in unused]
+    for path, node in nodes:
         if hasattr(node, 'check'):
             node.check(path)
-    for path, node in walk(settings):
+    for path, node in nodes:
         for note in node.advice(path) if hasattr(node, 'advice') else ():
             logger.warning('%s', note)
 

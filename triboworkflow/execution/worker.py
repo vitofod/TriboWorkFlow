@@ -128,6 +128,7 @@ from ase.io.espresso import read_fortran_namelist
 from triboworkflow.core.settings.schema import RELAUNCH_KEYS
 from triboworkflow.core.store import (Attempt, AttemptFile, DensityRun, Status, file_digest,
                                       read_record, write_record)
+from triboworkflow.engines.base import adapter
 from triboworkflow.engines.qe.ppi import PROGRAM as PP_PROGRAM
 from triboworkflow.engines.qe.results import Parsed
 from triboworkflow.engines.qe.status import (CALCULATIONS, PwOutputError, read_pw_status,
@@ -457,8 +458,13 @@ class Worker:
             ``(system, calc_id, outcome)`` of each calculation looked at, in
             order: ``'ran'``, ``'taken'`` (claimed by another worker),
             ``'skipped'`` (attempt ``n`` already made) or ``'error'`` (not
-            run, see the log). The list stops where the time ran out.
+            run, see the log). The list stops where the time ran out. For a
+            group of an MLIP the free calculations run at once
+            (``batch.run_batch``).
         """
+        if self.manifest.engine != 'qe':
+            from .batch import run_batch
+            return run_batch(self)
         outcomes = []
         for launch in self.manifest.calculations:
             left = math.floor(self.time_left())
@@ -568,7 +574,7 @@ class Worker:
             raise WorkerError(f'{path / OUTPUT_FILE} exists: a previous attempt was not '
                               f'archived; attempt {n} did not run') from None
         # 6. Launch.
-        command = f'{self.manifest.run_command} -in {RUN_INPUT_FILE} >> {OUTPUT_FILE}'
+        command = adapter('qe').command(self.manifest.run_command)
         logger.info('%s/%s: attempt %d at level %d, %s, max_seconds = %s%s: %s', system,
                     calc_id, n, launch.level, 'restart' if launch.restart else 'from scratch',
                     max_seconds,
@@ -640,9 +646,13 @@ class Worker:
         Raises
         ------
         WorkerError
-            If the record has fewer than ``n - 1`` attempts.
+            If the record has fewer than ``n - 1`` attempts, or is of another
+            engine than the group.
         """
         record = read_record(system_dir(self.run_dir, launch.system), launch.calc_id)
+        if record.engine.name != self.manifest.engine:
+            raise WorkerError(f'the record is of the engine {record.engine.name}, the group of '
+                              f'{self.manifest.engine}: the calculation is left free')
         made = len(record.attempts)
         if made >= launch.n:
             return None

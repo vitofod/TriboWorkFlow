@@ -13,7 +13,8 @@ its directory relative to the system.
 States are kept apart (``Status``): end of the process, electronic (SCF)
 convergence, geometric convergence and parsing of the output. Each one is
 ``None`` until it is known. A record is complete when the process ended, the
-SCF converged, the geometry converged or does not apply, and the output was
+SCF and the geometry converged, each or does not apply (``'n/a'``: an MLIP
+has no SCF cycle, a single point no relaxation), and the output was
 parsed; a parsed output always leaves its results in the record. For whoever
 looks at a calculation, ``Status.summary`` sums the states up in one word.
 The results of a record stand for a calculation only if the record is
@@ -49,8 +50,12 @@ also kept as an ``Attempt``: where and when it ran, with which command,
 jobscript and time limit, the input and the output with their digests, the
 exit code, the
 state of the job, the reason of the stop, why its output could not be
-parsed, the states at its end, how it was launched and, for an attempt that
-continued the previous one, what it read from the files of that one.
+parsed, the states at its end, how it was launched, for an attempt that
+continued the previous one what it read from the files of that one and, for a
+relaxation of an MLIP, the steps of each optimizer.
+
+A record of schema 6 (before the MLIP engines) is still read: its attempts
+have no steps of the optimizers.
 
 Notes
 -----
@@ -69,11 +74,14 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 from .atomic import StoreError, check_json_value, read_json, write_json
 from .fingerprint import canonical_json, check_fingerprint, content_digest
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
+# Versions read: a record of schema 6 has no steps nor fallback in its attempts, read as null.
+READ_VERSIONS = (6, 7)
 RECORD_FILE = 'record.json'
 
 PROCESS_STATES = ('pending', 'running', 'ended', 'crashed', 'killed')
-SCF_STATES = ('converged', 'not_converged')
+# 'n/a': an engine without SCF cycle (an MLIP).
+SCF_STATES = ('converged', 'not_converged', 'n/a')
 GEOMETRY_STATES = ('converged', 'not_converged', 'max_steps', 'n/a')
 PARSING_STATES = ('ok', 'failed')
 DENSITY_STATES = ('ok', 'failed')
@@ -87,7 +95,9 @@ _ATTEMPT_KEYS = ('n', 'job_id', 'host', 'started', 'ended', 'max_seconds', 'max_
                  'run_command', 'jobscript_digest', 'input', 'output', 'exit_code', 'job_state',
                  'stop_reason',
                  'clean_stop', 'parse_error', 'status', 'remedies', 'restart', 'outdir_removal',
-                 'density')
+                 'density', 'steps', 'fallback')
+# Keys of the attempts that a record of schema 6 lacks.
+_ATTEMPT_KEYS_SINCE_7 = ('steps', 'fallback')
 _DENSITY_RUN_KEYS = ('program', 'command', 'input', 'output', 'density', 'exit_code', 'error')
 # Removal of the output directories of the previous attempts before an attempt
 # from scratch: begun and not known to be over, done, nothing to remove,
@@ -215,7 +225,8 @@ class Status:
         End of the process: ``'pending'``, ``'running'``, ``'ended'``,
         ``'crashed'`` or ``'killed'``.
     scf : str or None, optional
-        Electronic convergence: ``'converged'`` or ``'not_converged'``.
+        Electronic convergence: ``'converged'``, ``'not_converged'`` or
+        ``'n/a'`` (an engine without SCF cycle, e.g. an MLIP).
     geometry : str or None, optional
         Geometric convergence: ``'converged'``, ``'not_converged'`` (the run
         is over without convergence), ``'max_steps'`` or ``'n/a'`` (no
@@ -244,22 +255,26 @@ class Status:
                                  f'{", ".join(allowed)} or null')
 
     @property
+    def converged(self):
+        """True when the SCF and the geometry converged, each or does not apply."""
+        return self.scf in ('converged', 'n/a') and self.geometry in ('converged', 'n/a')
+
+    @property
     def complete(self):
         """True when the process ended, the SCF and the geometry converged
-        (or the geometry does not apply) and the output was parsed.
+        (each, or does not apply) and the output was parsed.
 
         The charge density does not enter: ``Record.is_complete`` adds it for
         the calculations that give it.
         """
-        return (self.process == 'ended' and self.scf == 'converged'
-                and self.geometry in ('converged', 'n/a') and self.parsing == 'ok')
+        return self.process == 'ended' and self.converged and self.parsing == 'ok'
 
     @property
     def summary(self):
         """One word for whoever looks at the calculation.
 
         ``'pending'`` (queued), ``'running'``, ``'completed'`` (ended with
-        the SCF and the geometry converged, or the geometry does not apply),
+        the SCF and the geometry converged, each or does not apply),
         ``'not_converged'`` (ended without convergence, whichever part did
         not converge), ``'crashed'`` (crashed or killed) or ``'unknown'``
         (end of the process not known). It describes the calculation, not the
@@ -271,8 +286,7 @@ class Status:
         if self.process in ('crashed', 'killed'):
             return 'crashed'
         if self.process == 'ended':
-            converged = self.scf == 'converged' and self.geometry in ('converged', 'n/a')
-            return 'completed' if converged else 'not_converged'
+            return 'completed' if self.converged else 'not_converged'
         return self.process
 
 
@@ -469,6 +483,14 @@ class Attempt:
         The post-processing that wrote the charge density, for a calculation
         that gives it, once started; None otherwise. Required when
         ``status.density`` is known.
+    steps : dict or None, optional
+        Steps of a relaxation made by an MLIP engine: those of each optimizer,
+        by name, and their sum (``total``), e.g. ``{'BFGSLineSearch': 40,
+        'FIRE2': 0, 'total': 40}``; integers >= 0. None for pw.x, a single
+        point, or before the end of the attempt.
+    fallback : str or None, optional
+        Why the second optimizer of such a relaxation ran (e.g.
+        ``'max_steps'``, ``'line_search_failed'``); None if it did not.
     """
 
     n: int
@@ -492,6 +514,8 @@ class Attempt:
     restart: dict | None = None
     outdir_removal: str | None = None
     density: DensityRun | None = None
+    steps: dict | None = None
+    fallback: str | None = None
 
     def __post_init__(self):
         if type(self.n) is not int or self.n < 1:
@@ -544,6 +568,13 @@ class Attempt:
             raise StoreError(f'attempts.density.error: {error!r} with status.density '
                              f'{self.status.density!r}; the reason is given if and only if the '
                              'density failed')
+        if self.steps is not None:
+            if not isinstance(self.steps, dict) or not all(
+                    isinstance(k, str) and type(v) is int and v >= 0 for k, v in self.steps.items()):
+                raise StoreError(f'attempts.steps: a JSON object of integers >= 0 or null is '
+                                 f'required, not {self.steps!r}')
+            object.__setattr__(self, 'steps', dict(self.steps))
+        _optional_text(self.fallback, 'attempts.fallback')
         object.__setattr__(self, 'remedies', copy.deepcopy(self.remedies))
 
     def to_dict(self):
@@ -560,11 +591,21 @@ class Attempt:
                 'remedies': copy.deepcopy(self.remedies),
                 'restart': None if self.restart is None else dict(self.restart),
                 'outdir_removal': self.outdir_removal,
-                'density': None if self.density is None else self.density.to_dict()}
+                'density': None if self.density is None else self.density.to_dict(),
+                'steps': None if self.steps is None else dict(self.steps),
+                'fallback': self.fallback}
 
     @classmethod
-    def from_dict(cls, data):
-        """Attempt from its JSON object, with exactly the keys of ``to_dict``."""
+    def from_dict(cls, data, version=SCHEMA_VERSION):
+        """Attempt from its JSON object, with exactly the keys of ``to_dict``.
+
+        ``version`` is the schema of the record: an attempt of schema 6 has
+        no ``steps`` nor ``fallback``, read as null.
+        """
+        if version < 7:
+            check_keys(data, [k for k in _ATTEMPT_KEYS if k not in _ATTEMPT_KEYS_SINCE_7],
+                       'attempts')
+            data = {**data, **dict.fromkeys(_ATTEMPT_KEYS_SINCE_7)}
         check_keys(data, _ATTEMPT_KEYS, 'attempts')
         fields = dict(data)
         fields['input'] = AttemptFile.from_dict(data['input'])
@@ -748,20 +789,26 @@ class Record:
         Raises
         ------
         StoreError
-            For missing or unknown keys, another schema version, a
-            ``calc_id`` other than ``<step>/<label>`` or an invalid field.
+            For missing or unknown keys, a schema version not in
+            ``READ_VERSIONS``, a ``calc_id`` other than ``<step>/<label>`` or
+            an invalid field.
+
+        Notes
+        -----
+        A record of schema 6 is read with the attempts without ``steps`` and
+        ``fallback`` (null), and written again as schema 7.
         """
         try:
             check_keys(data, _RECORD_KEYS, 'record')
             version = data['schema_version']
-            if type(version) is not int or version != SCHEMA_VERSION:
+            if type(version) is not int or version not in READ_VERSIONS:
                 raise StoreError(f'schema_version: {version!r}; this version reads '
-                                 f'{SCHEMA_VERSION}')
+                                 f'{" and ".join(map(str, READ_VERSIONS))}')
             engine = check_keys(data['engine'], ('name', 'program', 'version'), 'engine')
             status = check_keys(data['status'], _STATUS_KEYS, 'status')
             if not isinstance(data['attempts'], list):
                 raise StoreError('attempts: a JSON array is required')
-            attempts = [Attempt.from_dict(a) for a in data['attempts']]
+            attempts = [Attempt.from_dict(a, version) for a in data['attempts']]
             record = cls(system=data['system'], step=data['step'], label=data['label'],
                          calc_type=data['calc_type'], engine=Engine(**engine),
                          energy_model=data['energy_model'], fingerprint=data['fingerprint'],
@@ -907,7 +954,8 @@ def restart_problem(record):
     An attempt that continued one stopped by a reason of ``PER_PROCESS_STOPS``
     read files written once per MPI process: it stands only if it ran with
     the same parallelization as that attempt (``restart`` part
-    ``same_parallelization`` true).
+    ``same_parallelization`` true). Only pw.x writes such files: an MLIP
+    attempt continues from the last structure alone.
 
     Returns
     -------
@@ -915,7 +963,7 @@ def restart_problem(record):
         The reason, or None when the last attempt did not continue such an
         attempt or ran with the same parallelization.
     """
-    if len(record.attempts) < 2:
+    if len(record.attempts) < 2 or record.engine.name != 'qe':
         return None
     last, previous = record.attempts[-1], record.attempts[-2]
     if last.remedies.get('restart') is not True or previous.stop_reason not in PER_PROCESS_STOPS:

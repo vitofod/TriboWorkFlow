@@ -20,9 +20,12 @@
 # match are analysed in a job of their own (see [execution.analysis]) or by hand
 # ("triboworkflow analyse plotpes"), where there is enough memory and CPU time.
 steps = ["match", "pes", "pes_scf", "plotpes", "plotpes_scf", "shear", "adhesion", "ppes", "charge"]
-engine = "qe"                      # Engine of the steps that run calculations.
-# engines = { pes = "qe" }         # Per-step engine: pes, pes_scf, adhesion, ppes, charge.
-set_bm = true                      # Strain weights = bulk moduli of the two materials.
+engine = "qe"                      # Engine of every step that runs calculations, one per run:
+                                   # qe (pw.x) or mlip-torchsim (the MLIP of [mlip], in batches
+                                   # on one GPU; not with charge, which needs the charge density
+                                   # of pw.x). With mlip-torchsim the tables of pw.x below are
+                                   # not read: do not fill them in.
+set_bm = true                     # Strain weights = bulk moduli of the two materials.
 
 # The two slabs. id names a slab (letters, digits, "-" and ".", no "_"); the
 # system is <id1>_<id2>, here Cu111_Al111, the folder systems/Cu111_Al111. The
@@ -72,7 +75,7 @@ type = "regular"                   # Default: regular; short only with pes = "pe
 # Perpendicular PES (step ppes): the interface relaxed by the adhesion (of the
 # kind chosen in [interface.adhesion]) with the top slab moved along z, rigidly,
 # one calculation per shift. One site per run: change site and run again to
-# compute the other. It needs [k_points] with mode = "kdens".
+# compute the other. With qe it needs [k_points] with mode = "kdens".
 [interface.ppes]
 site = "min_site"                  # Default: min_site or max_site, the interface at the minimum
                                    # or at the maximum of the surface.
@@ -85,7 +88,7 @@ fit = "none"                       # Default: none (energies only) or uber (also
 # the adhesion (of the kind chosen in [interface.adhesion]) and of its two slabs, in
 # the same cell, computed by pp.x after each pw.x (it needs pp_command in [execution]
 # and [k_points] with mode = "kdens"). One site per run: change site and run again to
-# compute the other.
+# compute the other. With engine = "qe" only.
 [interface.charge]
 site = "min_site"                  # Default: min_site or max_site, the interface at the minimum
                                    # or at the maximum of the surface.
@@ -114,6 +117,10 @@ tol = 1.0e-8                       # Default: mean displacement of the string th
 delta = 1.0e-4                     # Default: step (angstrom) of the derivative of the surface
                                    # inside the method; not the delta above.
 
+# --- pw.x only (engine = "qe") ------------------------------------------------------------
+# With engine = "mlip-torchsim", [namelists.*], [[atomic_species]], [k_points], [qe] and
+# pp_command of [execution] are not read: do not fill them in. If they are there, check
+# lists them in one note, and nothing else changes.
 [namelists.CONTROL]
 nstep = 150                        # Relax; recommended 150, at most 250. Raised by the relaunches.
 tstress = false
@@ -168,24 +175,28 @@ kdens = 7.5                        # k-points per 1/angstrom of each reciprocal 
 [qe]
 version = "7.2"                    # Required: 7.1 | 7.2 | 7.3, compared with the output.
 
-# The MLIP model, for the calculations that use one. Read and checked, but no step uses it yet:
-# the engines above are still qe only.
+# --- MLIP only (engine = "mlip-torchsim") -----------------------------------------------------
+# The MLIP model of every calculation of the run: required with engine = "mlip-torchsim", not
+# read with qe (check notes it).
 # [mlip]
-# type = "MACE_MP"                 # DP | MACE | MACE_MP, written whole.
+# type = "MACE"                    # DP | MACE | MACE_MP, written whole; mlip-torchsim takes MACE.
 # path = "/path/to/mace-omat-0-medium.model"   # Absolute; on the machine that runs the calculations.
-# version = "0.3.14"               # Version of the package that loads the model; optional.
-# kwargs = { default_dtype = "float64", head = "Omat24" }   # Passed to the loader as written.
+# version = "0.3.17"               # Required with an MLIP engine: the version of mace-torch
+#                                  # expected on the HPC, compared with the one found.
+# kwargs = { default_dtype = "float64", head = "Omat24" }   # Passed to the model as written.
 #                                  # device is cuda and cannot be given; default_dtype is
-#                                  # required by MACE and MACE_MP with ASE.
+#                                  # required.
 # fmax = 0.01                      # Default: eV/angstrom.
-# maxsteps = 500                   # Default.
+# maxsteps = 500                   # Default: steps of each optimizer of a relaxation.
 
 [execution]
 scheduler = "slurm"
 jobscript = "jobscript.sh"         # Relative to this file; copied for every job, with the
                                    # worker or analysis line added. Resources and environment
                                    # only: walltime and name of the jobs come from here.
-run_command = "mpirun -np 32 pw.x -nk 4"
+run_command = "mpirun -np 32 pw.x -nk 4"  # With mlip-torchsim: the python of the environment
+                                   # of the MLIP, e.g. "/path/to/mlip-env/bin/python"; check
+                                   # prints the line each job runs.
 # pp_command = "mpirun -np 32 pp.x"  # Required by the calculations that give the charge
                                      # density (charge): pp.x after pw.x, in the same job.
 groups = 10                        # Jobs (workers) per group of the steps without groups in
@@ -199,6 +210,13 @@ job_report_wait = 3600             # Seconds a submitted job may stay unreported
 # max_jobs = 4                     # Most jobs of this run in the scheduler at the same time (a
                                    # queue that limits the jobs of a user, e.g. a debug QoS): the
                                    # others are submitted at the next checks. Default: no limit.
+
+# Resources of the MLIP engine (engine = "mlip-torchsim" only): how the calculations of a job
+# share its GPU. Outside the fingerprint: changing them computes nothing again.
+# [execution.engines.mlip-torchsim]
+# max_active = 32                  # Most calculations running at once. Default: all.
+# max_atoms = 4000                 # Most atoms in one call of the model at the start. Default:
+#                                  # no bound (halved when the GPU runs out of memory).
 
 # The jobs of each step, in a section of its own. walltime: "HH:MM:SS" (hours may pass 24,
 # e.g. "48:00:00"), given to the submission of every job of the step (sbatch --time, qsub

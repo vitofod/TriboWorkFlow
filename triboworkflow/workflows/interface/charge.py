@@ -117,7 +117,7 @@ from pymatgen.io.vasp.sets import BadInputSetWarning
 from triboworkflow.core.settings import SettingsError
 from triboworkflow.core.store import (PrerequisiteError, Provenance, StoreError, SystemWriter,
                                       check_energy_model, check_prerequisites, is_done,
-                                      read_record, read_system)
+                                      read_record, read_system, upstream_item)
 from triboworkflow.core.store.legacy import TASKS, LegacyStore
 from triboworkflow.core.structures import StructureError, read_structure
 from triboworkflow.engines.qe import density
@@ -131,6 +131,7 @@ from triboworkflow.vendored.highput.utils.vasp_tools import VaspInputSet
 from triboworkflow.vendored.physics.electronics.charge.chgcar_integrator import (
     charge_displacement, chgcar_algebra_from_list, chgcar_average_along_axis)
 
+from .adhesion import STEP as ADHESION
 from .adhesion import AdhesionStep
 from .chain import check_upstream, upstream_done, upstream_entries_done
 from .figures import charge_figure, figure_paths
@@ -194,6 +195,9 @@ class ChargeInputs:
         ``VaspInputSet``.
     printed : str
         What the vendored code printed.
+    upstream : dict
+        ``interface``: the calculation of the adhesion that gave it
+        (``upstream_item``).
     """
 
     type: str
@@ -208,6 +212,7 @@ class ChargeInputs:
     integrate_in: list = field(default_factory=list)
     points: list = field(default_factory=list)
     printed: str = ''
+    upstream: dict = field(default_factory=dict)
 
 
 # --- inputs ---------------------------------------------------------------------------
@@ -378,10 +383,11 @@ def charge_inputs(run_dir, system, settings):
     parameters = {'type': kind, 'site': site, 'operations': list(options.operations),
                   'calc_type': CALC_TYPE, 'inter_type': INTER_TYPE, 'axis': AXIS,
                   'rescale': RESCALE, 'comp_params': comp_params}
+    upstream = {'interface': upstream_item(sdir, ADHESION, f'{ADHESION}/{INTERFACE_OF[site]}')}
     return ChargeInputs(type=kind, site=site, operations=list(options.operations),
                         settings=settings, ids=ids, read=read, parameters=parameters, top=top,
                         bottom=bottom, integrate_in=integrate_in, points=points,
-                        printed=printed.getvalue())
+                        printed=printed.getvalue(), upstream=upstream)
 
 
 def charge_calculations(system, inputs):
@@ -420,10 +426,11 @@ def charge_provenance(inputs, calculations, files=None):
     -------
     Provenance
         The parameters of the step (the operations among them), the calculations and the
-        content of the entry of the document read.
+        content of the entry of the document read, with the calculation of the adhesion that
+        gave it.
     """
     return Provenance.build(STEP, parameters=inputs.parameters, calculations=calculations,
-                            inputs=inputs.read, files=files)
+                            inputs=inputs.read, files=files, upstream=inputs.upstream)
 
 
 # --- the entries ----------------------------------------------------------------------

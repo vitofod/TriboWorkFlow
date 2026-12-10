@@ -314,7 +314,8 @@ def build_orchestrator(run_dir, groups=None, steps=None, dry_run=False, step_obj
     return Orchestrator(run_dir, [system_name(settings)], objects, manager, execution,
                         jobscript_path(settings),
                         graph=interface_graph(settings.interface.adhesion.pes),
-                        analysis_jobscript=analysis_jobscript_path(settings))
+                        analysis_jobscript=analysis_jobscript_path(settings),
+                        engine=settings.engine)
 
 
 def run_steps(run_dir, settings):

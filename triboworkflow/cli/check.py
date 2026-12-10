@@ -22,7 +22,12 @@ class CLICommand(CLICommandBase):
 
 The settings are read as every command reads them: an error names the TOML
 path of the field. The advice on the values changed by the relaunches is
-printed as a warning. The walltime and the jobs per group of each step are
+printed as a warning. The engine of the calculations is printed, with the
+model of an MLIP and its resources, and so are the jobscript of the
+calculations and the command lines that the workers run (pw.x in each
+calculation, pp.x after it with charge; for an MLIP, one line per job for
+the calculations of its group); the sections given that the engine does not use (e.g. the
+tables of pw.x with an MLIP) are listed in one warning. The walltime and the jobs per group of each step are
 printed; the steps without a walltime in [execution.<step>] (they get
 24:00:00) and, with Slurm, the jobscripts with a --time, which the walltimes
 replace, are printed as warnings, and so are, with Slurm, the jobscripts
@@ -45,6 +50,7 @@ Example:
 
     def run(self, args, run_dir, settings):
         from triboworkflow.core.settings import load_settings
+        from triboworkflow.execution.jobs import jobscript_path
 
         from .run import config_file, print_placeholders, print_step_jobs, system_name
 
@@ -58,6 +64,7 @@ Example:
             print(f'Steps: {", ".join(settings.interface.steps)}')
         else:
             print(f'One calculation: {settings.structure.file}')
+        print(f'Engine: {engine_summary(settings)}')
         execution = settings.execution
         if execution is None:
             print('Execution: no [execution]')
@@ -66,12 +73,57 @@ Example:
                 'terminal)' if execution.groups is None else execution.groups
             print(f'Execution: scheduler {execution.scheduler}, default groups (of the steps '
                   f'without their own): {groups}')
+            print(f'Jobscript of the calculations: {jobscript_path(settings)}')
+            for line in command_lines(settings):
+                print(f'Command: {line}')
             if settings.interface is not None:
                 print_step_jobs(settings)
-        for note in (pseudo_dir_note(settings), missing_pseudo_note(settings)):
+        notes = [inactive_note(settings)]
+        if settings.engine == 'qe':
+            notes += [pseudo_dir_note(settings), missing_pseudo_note(settings)]
+        for note in notes:
             if note is not None:
                 logger.warning('%s', note)
         print_placeholders(settings)
+
+
+def engine_summary(settings):
+    """The engine of the calculations, with the model of an MLIP or the version of pw.x."""
+    if settings.engine == 'qe':
+        return f'qe (pw.x {settings.qe.version or "version not given"})'
+    mlip = settings.mlip
+    resources = settings.execution.engine_resources(settings.engine) if settings.execution \
+        else {}
+    limits = ', '.join(f'{key} {"no limit" if value is None else value}'
+                       for key, value in resources.items())
+    return (f'{settings.engine}: {mlip.type} {mlip.path}, version {mlip.version}, kwargs '
+            f'{mlip.kwargs}' + (f'; {limits}' if limits else ''))
+
+
+def command_lines(settings):
+    """The lines the workers run with bash, and where, as the engine of the settings makes them."""
+    from triboworkflow.engines.base import adapter
+    from triboworkflow.execution.layout import PP_INPUT_FILE, PP_OUTPUT_FILE
+
+    engine = adapter(settings.engine)
+    execution = settings.execution
+    if engine.batch:
+        return [f'{engine.command(execution.run_command)}  (once per job, for all the '
+                'calculations of its group, in jobs/<group>/)']
+    lines = [f'{engine.command(execution.run_command)}  (in the directory of each calculation)']
+    steps = settings.interface.steps if settings.interface is not None else ()
+    if 'charge' in steps and execution.pp_command is not None:
+        lines.append(f'{execution.pp_command} -in {PP_INPUT_FILE} >> {PP_OUTPUT_FILE}  (after '
+                     'pw.x, in the calculations that give the charge density)')
+    return lines
+
+
+def inactive_note(settings):
+    """Warning listing the sections given that the engine does not use, or None."""
+    inactive = settings.inactive_sections()
+    if not inactive:
+        return None
+    return f'given but not used with engine = {settings.engine!r}: {", ".join(inactive)}'
 
 
 def missing_pseudo_note(settings):

@@ -100,6 +100,14 @@ then runs with another parallelization, or one not known, is not reused
 (``core.store.restart_problem``): the user decides. Every other relaunch,
 after a crash or a kill above all, starts from scratch.
 
+MLIP calculations (engine ``mlip-torchsim``) have no levels of remedies: an
+attempt stopped at ``max_steps`` or ``max_seconds``, killed or crashed runs
+again unchanged, with the same ``MAX_UNCHANGED`` and the same doubling of the
+walltime after a stop at the time limit; a failed executor goes to the user.
+A relaxation continues from the last structure of the attempt
+(``mlip_can_restart``), with ``maxsteps`` steps again; without it, and for an
+scf calculation, the attempt starts from ``structure_in.extxyz``.
+
 ``manual_launch`` gives the launch of a relaunch asked for by the user. A
 completed calculation whose results cannot be used (``unusable_results``,
 e.g. its charge density failed) runs again from scratch, pw.x and then pp.x;
@@ -107,6 +115,7 @@ one whose results can be used only when the user asks for it (``redo``),
 also from scratch.
 """
 
+import json
 import logging
 from dataclasses import dataclass
 from pathlib import Path
@@ -115,11 +124,14 @@ from ase.io.espresso import read_fortran_namelist
 
 from triboworkflow.core.store import read_record, reuse_problem
 from triboworkflow.core.store.record import PER_PROCESS_STOPS
+from triboworkflow.engines.mlip.ase_run import LAST_STRUCTURE_FILE
+from triboworkflow.engines.mlip.torchsim_engine import INPUT_FILE as MLIP_INPUT_FILE
 from triboworkflow.engines.qe.status import PwOutputError, read_parallelization, read_pw_status
 
 from .archive import read_claim
 from .jobs import LAUNCH_KINDS, TIME_LIMIT_BETA, TIME_LIMIT_BETA_BELOW, JobError, Launch
-from .layout import CLAIM_FILE, INPUT_FILE, calc_dir, system_dir
+from .layout import (CLAIM_FILE, INPUT_FILE, STRUCTURE_IN_FILE, attempt_dir, calc_dir,
+                     system_dir)
 from .reconcile import LaunchError, launch_for
 from .worker import WorkerError, read_input
 
@@ -432,6 +444,28 @@ def can_restart(calc_path, attempt, calculation, setup):
     return True, f'restart from {save.as_posix()}'
 
 
+def mlip_can_restart(calc_path, attempt):
+    """Whether the next MLIP attempt continues a relaxation from the last structure of ``attempt``.
+
+    The executor writes ``structure_last.extxyz`` at each step of a relaxation; the worker
+    starts the next attempt from it (``batch.py``), in the calculation directory or archived
+    in ``attempts/<n>/``. An scf calculation always starts from ``structure_in.extxyz``.
+
+    Returns
+    -------
+    restart : bool
+    reason : str or None
+        Where the attempt starts from; None for an scf calculation.
+    """
+    job = json.loads((calc_path / MLIP_INPUT_FILE).read_text(encoding='utf-8'))
+    if job['calculation'] != 'relax':
+        return False, None
+    for where in (calc_path, attempt_dir(calc_path, attempt.n)):
+        if (where / LAST_STRUCTURE_FILE).is_file():
+            return True, f'from the last structure of attempt {attempt.n}'
+    return False, f'from {STRUCTURE_IN_FILE}: attempt {attempt.n} left no {LAST_STRUCTURE_FILE}'
+
+
 def decide(run_dir, state, setup):
     """Decision for a reconciled calculation (see the module docstring).
 
@@ -487,6 +521,11 @@ def decide(run_dir, state, setup):
             if made >= MAX_UNCHANGED:
                 return make('manual', reason=f'{state.reason}; {made} unchanged relaunches at '
                                              f'level {level} already made')
+            if record.engine.name != 'qe':  # no levels and no values: the same input
+                restart, why = mlip_can_restart(path, last)
+                return make('launch', Launch(system, calc_id, n, 'unchanged', level, {}, {},
+                                             restart),
+                            _with(state.reason, why), time_limit_stops(record.attempts))
             calculation, _ = read_input(path / INPUT_FILE)
             restart, why = can_restart(path, last, calculation, setup)
             values = last.remedies.get('values', {})
@@ -646,6 +685,19 @@ def manual_launch(reconciler, system, calc_id, setup, group=None, level=None,
                               f'{error}') from None
         current, values, initial = known.level, known.values, known.initial_values
     path = calc_dir(run_dir, system, calc_id)
+    if record.engine.name != 'qe':
+        if level not in (None, 1):
+            raise PolicyError(f'{where}: level {level}: an MLIP has no levels of remedies')
+        if again is not None:
+            restart, why = False, f'from scratch: {again}'
+        elif from_scratch:
+            restart, why = False, 'from scratch, as asked'
+        else:
+            restart, why = mlip_can_restart(path, last)
+        logger.info('%s: manual attempt %d, %s', where, len(record.attempts) + 1,
+                    why or 'from scratch')
+        return Launch(system, calc_id, len(record.attempts) + 1, 'manual', current, {}, {},
+                      restart)
     try:
         calculation, _ = read_input(path / INPUT_FILE)
         if level is not None and level != current:

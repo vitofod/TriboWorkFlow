@@ -36,8 +36,9 @@ disagree, ``StoreError``; nothing is prepared in either case (D58). The inputs
 ``check_prerequisites`` requires current together with the whole chain of steps
 behind it (``chain.check_upstream``). The k-point grid of each calculation is
 that of the vendored workflow code (``VaspInputSet``), with the grid from
-``[k_points].kdens`` (``mode = "kdens"``); the pw.x input is written from it
-(``preparation.workflow_calculation``).
+``[k_points].kdens`` (``mode = "kdens"``); the input of the engine is written
+from it (``preparation.workflow_calculation``). An MLIP has no k-points: the
+grid, made with the default density of the vendored code, is not used.
 
 The analysis (``PpesStep.analyse``) uses the records of the calculations only
 when each one is complete with the fingerprint of the settings and they share
@@ -128,7 +129,7 @@ from pymatgen.io.vasp.sets import BadInputSetWarning
 from triboworkflow.core.settings import SettingsError
 from triboworkflow.core.store import (PrerequisiteError, Provenance, StoreError, SystemWriter,
                                       check_energy_model, check_prerequisites, is_done,
-                                      read_record, read_system)
+                                      read_record, read_system, upstream_item)
 from triboworkflow.core.store.legacy import TASKS, LegacyStore
 from triboworkflow.execution.layout import system_dir
 from triboworkflow.execution.orchestrator import Step
@@ -200,6 +201,9 @@ class PpesInputs:
         ``VaspInputSet``.
     printed : str
         What the vendored code printed.
+    upstream : dict
+        ``interface``: the calculation of the adhesion that gave it
+        (``upstream_item``).
     """
 
     type: str
@@ -213,6 +217,7 @@ class PpesInputs:
     top: list = field(default_factory=list)
     points: list = field(default_factory=list)
     printed: str = ''
+    upstream: dict = field(default_factory=dict)
 
 
 # --- inputs ---------------------------------------------------------------------------
@@ -360,9 +365,9 @@ def ppes_inputs(run_dir, system, settings):
     Raises
     ------
     SettingsError
-        If the k-points are not given by their density (``[k_points]
-        mode = "kdens"``): the cell of the interface is known only after the
-        matching.
+        With pw.x, if the k-points are not given by their density
+        (``[k_points] mode = "kdens"``): the cell of the interface is known
+        only after the matching.
     PrerequisiteError
         If the document of the system or the interface of the adhesion at the
         site is missing, or the slab of its atoms cannot be told: the
@@ -386,7 +391,7 @@ def ppes_inputs(run_dir, system, settings):
     """
     ppes = settings.interface.ppes
     kind, site = settings.interface.adhesion.type, ppes.site
-    if settings.k_points.mode != 'kdens':
+    if settings.engine == 'qe' and settings.k_points.mode != 'kdens':
         raise SettingsError('k_points.mode', f'the step {STEP} takes the k-point grid from its '
                             'density (mode = "kdens"): the cell of the interface is known only '
                             'after the matching', settings.source)
@@ -409,7 +414,8 @@ def ppes_inputs(run_dir, system, settings):
     # The vendored code prints, and warns about the POTCAR functional of the VASP input
     # set, which pw.x does not use.
     printed = io.StringIO()
-    comp_params = {'kdens': settings.k_points.kdens}
+    # An MLIP has no k-points: the grid of the default density is made and not used.
+    comp_params = {'kdens': settings.k_points.kdens} if settings.engine == 'qe' else {}
     shifts = list(ppes.shifts)
     with contextlib.redirect_stdout(printed), warnings.catch_warnings():
         warnings.filterwarnings('ignore', 'Overriding the POTCAR functional', BadInputSetWarning)
@@ -426,9 +432,10 @@ def ppes_inputs(run_dir, system, settings):
             points.append((shift_label(site, shift), shift, moved, vis.kpoints))
     parameters = {'type': kind, 'site': site, 'shifts': shifts, 'fit': ppes.fit,
                   'calc_type': CALC_TYPE, 'ppes_type': PPES_TYPE, 'comp_params': comp_params}
+    upstream = {'interface': upstream_item(sdir, ADHESION, f'{ADHESION}/{INTERFACE_OF[site]}')}
     return PpesInputs(type=kind, site=site, shifts=shifts, fit=ppes.fit, settings=settings,
                       ids=ids, read=read, parameters=parameters, top=top, points=points,
-                      printed=printed.getvalue())
+                      printed=printed.getvalue(), upstream=upstream)
 
 
 def ppes_calculations(system, inputs):
@@ -457,10 +464,11 @@ def ppes_provenance(inputs, calculations):
     -------
     Provenance
         The parameters of the step (the fit among them), the calculations and
-        the content of the entry of the document read.
+        the content of the entry of the document read, with the calculation
+        of the adhesion that gave it.
     """
     return Provenance.build(STEP, parameters=inputs.parameters, calculations=calculations,
-                            inputs=inputs.read)
+                            inputs=inputs.read, upstream=inputs.upstream)
 
 
 # --- the entries ----------------------------------------------------------------------

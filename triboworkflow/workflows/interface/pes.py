@@ -29,8 +29,10 @@ are missing or not current. The structure, the constraints and the k-point
 grid of each point are those of the vendored workflow code
 (``generate_pes_inputs``, which stacks the slabs with ``apply_interface_shifts``
 and sets up the calculation with ``VaspInputSet``), with the grid from
-``[k_points].kdens``; the pw.x input is written from them
-(``preparation.workflow_calculation``).
+``[k_points].kdens``; the input of the engine is written from them
+(``preparation.workflow_calculation``). An MLIP takes the structure and the
+constraints; it has no k-points, and the grid, made with the default density
+of the vendored code, is not used.
 
 The analysis (``PesStep.analyse``) uses the records of the calculations only
 when each one is complete with the fingerprint of the settings and all share
@@ -279,9 +281,9 @@ def pes_inputs(run_dir, system, settings, name):
     Raises
     ------
     SettingsError
-        If the k-points are not given by their density (``[k_points]
-        mode = "kdens"``): the cell of the interface is known only after the
-        matching.
+        With pw.x, if the k-points are not given by their density
+        (``[k_points] mode = "kdens"``): the cell of the interface is known
+        only after the matching.
     PrerequisiteError
         If the document of the system or an entry of ``match`` is missing.
     StoreError
@@ -297,7 +299,7 @@ def pes_inputs(run_dir, system, settings, name):
     the settings instead of the document (DEV-35).
     """
     calc_type = CALC_TYPES[name]
-    if settings.k_points.mode != 'kdens':
+    if settings.engine == 'qe' and settings.k_points.mode != 'kdens':
         raise SettingsError('k_points.mode', f'the step {name} takes the k-point grid from its '
                             'density (mode = "kdens"): the cell of the interface is known only '
                             'after the matching', settings.source)
@@ -323,7 +325,8 @@ def pes_inputs(run_dir, system, settings, name):
     layers = None
     if name == 'pes_scf' and settings.interface.pes_scf.short:
         layers = short_layers(bot_slab, top_slab, settings.interface.pes_scf.layers)
-    comp_params = {'kdens': settings.k_points.kdens}
+    # An MLIP has no k-points: the grid of the default density is made and not used.
+    comp_params = {'kdens': settings.k_points.kdens} if settings.engine == 'qe' else {}
     interface_distance = inter_params['interface_distance']
 
     # The vendored code prints, and pymatgen warns about the POTCAR functional

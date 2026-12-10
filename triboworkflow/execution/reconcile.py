@@ -71,7 +71,8 @@ the state of its new run), the states read from the output with
 (``KILLED_STATES``, or requeued it) and ``'finished'`` otherwise, the reason
 of the stop and the clean stop read from the output, for an attempt that
 continued the previous one what it read from its files (``restart.py``), and
-the digests of ``run.pwi`` and ``output.pwo``. The exit code and the end time stay null:
+the digests of ``run.pwi`` and ``output.pwo`` (with an MLIP, see below). The exit code and
+the end time stay null:
 the worker did not see the command end. An output that pw.x closed decides
 the states whatever the job did. When those states say that the calculation
 is over and converged, its results are read as the worker does
@@ -108,6 +109,18 @@ Outcome of an ended attempt (``attempt_outcome``):
   other reason of the stop (``user_request``, ``optimizer_failed``, not
   recognized); a job ended in any other state (e.g. Slurm ``CANCELLED``,
   ``DEADLINE``, ``OUT_OF_MEMORY``, HTCondor removed).
+
+MLIP calculations (engine ``mlip-torchsim``) run in batches, one claim and one
+attempt each (``batch.py``). While the run of the job is not over, an attempt
+without ``result.json`` is awaited as any other. Once it is over, each attempt
+gets its end from its own ``result.json`` (``batch.finish_attempt``): the
+calculations that the executor ended keep their states and results; those
+without ``result.json`` are ``killed`` or ``crashed`` as the job tells, and
+the outcome follows the rules above. An MLIP has no levels of remedies: an
+attempt stopped at ``max_steps`` or ``max_seconds`` is ``unchanged``; a failed
+executor (``ok`` false) is ``manual``, with its error read from ``result.json``;
+so is a command that bash could not start (exit code 126 or 127), with the
+``torchsim_run.log`` of its batch: running it again would change nothing.
 """
 
 import dataclasses
@@ -121,15 +134,17 @@ from pathlib import Path
 from triboworkflow.core.guard import hpc_only
 from triboworkflow.core.store import (Attempt, AttemptFile, DensityRun, Status, file_digest,
                                       read_record, write_record)
+from triboworkflow.engines.mlip.ase_run import RESULT_FILE
+from triboworkflow.engines.mlip.torchsim_engine import BATCH_LOG_FILE
 from triboworkflow.engines.qe.ppi import PROGRAM as PP_PROGRAM
 from triboworkflow.engines.qe.results import Parsed
 from triboworkflow.engines.qe.status import (PwOutputError, error_advice, read_pw_status,
                                              record_status, version_warning)
 
-from .archive import RESTART_COUNT_KEY, read_claim, released_in_part
+from .archive import ENGINE_FILES, RESTART_COUNT_KEY, read_claim, released_in_part
+from .batch import NOT_STARTED_EXIT_CODES, finish_attempt
 from .jobs import MANIFEST_FILE, is_withdrawn, read_manifest
-from .layout import (CLAIM_FILE, INPUT_FILE, JOBS_DIR, OUTPUT_FILE, RUN_INPUT_FILE, calc_dir,
-                     job_dir, system_dir)
+from .layout import CLAIM_FILE, INPUT_FILE, JOBS_DIR, OUTPUT_FILE, calc_dir, job_dir, system_dir
 from .manager import HOLD_MESSAGES
 from .parsing import density_problem, parse_calculation, with_parsed
 from .replacement import retired_launches
@@ -145,8 +160,19 @@ STATES = ('new', 'pending', 'running', 'held', 'completed', 'unchanged', 'remedy
 # Reason of an attempt stopped by an error of pw.x, followed by its details.
 PW_ERROR = 'pw.x error'
 
+# Reason of an MLIP attempt whose executor failed (``result.json`` with ``ok`` false),
+# followed by its error.
+EXECUTOR_ERROR = 'executor error'
+
+# Reason of an MLIP attempt whose command did not start (``NOT_STARTED_EXIT_CODES``),
+# followed by the log of the executor.
+EXECUTOR_NOT_STARTED = 'executor not started'
+
 # Reasons of the stop of a run that pw.x closed without convergence.
 REMEDY_STOPS = ('scf_not_converged', 'max_steps')
+# Reasons of the stop of an MLIP attempt that runs again unchanged: an MLIP has no levels of
+# remedies.
+MLIP_UNCHANGED_STOPS = ('max_steps', 'max_seconds')
 
 # Ended states of a job after which an attempt whose output does not tell the
 # end may run again unchanged. Slurm: walltime, failure of a node or of its
@@ -216,7 +242,7 @@ class CalcState:
     launch: object = None
 
 
-def attempt_outcome(attempt, scheduler):
+def attempt_outcome(attempt, scheduler, engine='qe'):
     """Outcome of an ended attempt and its reason (see the module docstring).
 
     Parameters
@@ -225,6 +251,9 @@ def attempt_outcome(attempt, scheduler):
         Attempt whose process is not ``running``.
     scheduler : triboworkflow.execution.scheduler.JobScheduler
         Scheduler of the job, which reads ``attempt.job_state``.
+    engine : str, optional
+        Engine of the record. An MLIP has no levels of remedies: its attempts stopped at
+        ``max_steps`` or ``max_seconds`` run again unchanged (``MLIP_UNCHANGED_STOPS``).
 
     Returns
     -------
@@ -232,8 +261,10 @@ def attempt_outcome(attempt, scheduler):
         ``'completed'``, ``'unchanged'``, ``'remedy'`` or ``'manual'``.
     reason : str or None
         The reason of the stop or the state of the job that decided it;
-        ``PW_ERROR`` for an error of pw.x, whose details are in the output
-        (``Reconciler`` adds them).
+        ``PW_ERROR`` for an error of pw.x, whose details are in the output,
+        ``EXECUTOR_ERROR`` for a failed MLIP executor, whose error is in
+        ``result.json``, ``EXECUTOR_NOT_STARTED`` for an MLIP command that bash
+        could not start (``Reconciler`` adds the details).
 
     Raises
     ------
@@ -251,13 +282,17 @@ def attempt_outcome(attempt, scheduler):
     if status.process not in ('ended', 'crashed', 'killed'):
         return 'manual', 'end of the process not known'
     if status.process == 'ended':
-        if stop in REMEDY_STOPS:
+        if engine != 'qe' and stop in MLIP_UNCHANGED_STOPS:
+            return 'unchanged', stop
+        if engine == 'qe' and stop in REMEDY_STOPS:
             return 'remedy', stop
         if stop == 'max_seconds':
             return 'unchanged', stop
         return 'manual', f'stop reason {stop}' if stop else 'stop reason not recognized'
     if stop == 'error':
-        return 'manual', PW_ERROR
+        return 'manual', PW_ERROR if engine == 'qe' else EXECUTOR_ERROR
+    if engine != 'qe' and attempt.exit_code in NOT_STARTED_EXIT_CODES:
+        return 'manual', EXECUTOR_NOT_STARTED
     if attempt.job_state is None or stop not in (None, 'truncated'):
         return 'unchanged', 'crashed'
     if scheduler.is_active(attempt.job_state):
@@ -483,7 +518,7 @@ class Reconciler:
 
         k = len(record.attempts)
         state = _maker(system, calc_id, k, released=True)
-        left = [name for name in (RUN_INPUT_FILE, OUTPUT_FILE) if (path / name).exists()]
+        left = [name for name in ENGINE_FILES[record.engine.name] if (path / name).exists()]
         if left:
             return state('uncertain', f'{", ".join(left)} without a claim')
         if k and record.attempts[-1].status.process == 'running':
@@ -500,7 +535,7 @@ class Reconciler:
             return state('not_taken', groups=groups, launch=launch)
         if not k:
             return state('new')
-        return state(*self._outcome(path, record.attempts[-1]))
+        return state(*self._outcome(path, record))
 
     # --- calculations with a claim ---------------------------------------------
 
@@ -523,13 +558,15 @@ class Reconciler:
         if last.status.process != 'running':
             if density_pending(record):
                 return self._density_end(system, path, record, claim, state)
-            return state(*self._outcome(path, last))
+            return state(*self._outcome(path, record))
         if last.job_id is None:
             return state('uncertain', f'attempt {n} runs without a job id: a worker started by '
                                       'hand, or a scheduler that does not give the id')
         verdict, detail = self.run_over(last.job_id, claim)
         if verdict != 'over':
             return state(verdict, detail)
+        if record.engine.name != 'qe':
+            return self._mlip_end(system, calc_id, path, n, detail, state)
         try:
             status, stop, clean, parsed, pw = self._end_from_output(
                 path, self._job_end(detail), record.energy_model)
@@ -546,19 +583,34 @@ class Reconciler:
             restart = restart_outcome(pw, previous_parallelization(path, record))
             for note in restart_warnings(restart):
                 logger.warning('%s/%s: attempt %d: %s', system, calc_id, n, note)
+        run_input, output = ENGINE_FILES['qe']
         files = {name: (AttemptFile(name, file_digest(path / name)) if (path / name).is_file()
                         else getattr(last, role))
-                 for name, role in ((RUN_INPUT_FILE, 'input'), (OUTPUT_FILE, 'output'))}
+                 for name, role in ((run_input, 'input'), (output, 'output'))}
         done = dataclasses.replace(last, job_state=detail, status=status, stop_reason=stop,
-                                   clean_stop=clean, input=files[RUN_INPUT_FILE],
-                                   output=files[OUTPUT_FILE], restart=restart)
+                                   clean_stop=clean, input=files[run_input],
+                                   output=files[output], restart=restart)
         fixed = with_parsed(record, done, parsed, version)
         if density_pending(fixed):  # pp.x runs only after the worker records the end of pw.x
             fixed = with_density(fixed, DensityRun(PP_PROGRAM, error=(
                 f'pp.x did not run: the worker stopped before recording the end of pw.x (job '
                 f'{detail})')))
         write_record(system_dir(self.run_dir, system), fixed)
-        return dataclasses.replace(state(*self._outcome(path, fixed.attempts[-1])), fixed=True)
+        return dataclasses.replace(state(*self._outcome(path, fixed)), fixed=True)
+
+    def _mlip_end(self, system, calc_id, path, n, detail, state):
+        """End of a running MLIP attempt whose job is over, from its ``result.json``.
+
+        The executor writes ``result.json`` of each calculation it ends: those of a batch
+        stopped by its job keep their results, the others are killed or crashed as the job
+        tells (``batch.finish_attempt``).
+        """
+        try:
+            fixed = finish_attempt(self.run_dir, system, calc_id, n, None, None, job_state=detail,
+                                   process_without_result=_PROCESS_FROM_JOB[self._job_end(detail)])
+        except (OSError, ValueError, WorkerError) as error:
+            return state('uncertain', f'end of attempt {n} not read: {error}')
+        return dataclasses.replace(state(*self._outcome(path, fixed)), fixed=True)
 
     def _density_end(self, system, path, record, claim, state):
         """A parsed attempt whose charge density is not known: pp.x runs, or its worker stopped."""
@@ -581,7 +633,7 @@ class Reconciler:
         if run.error is not None:
             logger.warning('%s/%s: charge density of attempt %d not usable: %s', system,
                            record.calc_id, n, run.error)
-        return dataclasses.replace(state(*self._outcome(path, fixed.attempts[-1])), fixed=True)
+        return dataclasses.replace(state(*self._outcome(path, fixed)), fixed=True)
 
     def _claim_without_attempt(self, system, calc_id, path, record, claim, state):
         """A claim of attempt ``k + 1``: the worker stopped (or is) before writing it."""
@@ -591,7 +643,7 @@ class Reconciler:
                                       'record yet; release the claim again')
         if claim['job_id'] is None:
             return state('uncertain', f'claim of attempt {n} without a job id, not in the record')
-        left = [name for name in (RUN_INPUT_FILE, OUTPUT_FILE) if (path / name).exists()]
+        left = [name for name in ENGINE_FILES[record.engine.name] if (path / name).exists()]
         if left:
             return state('uncertain', f'{", ".join(left)} of attempt {n}, not in the record')
         verdict, detail = self.run_over(claim['job_id'], claim)
@@ -603,16 +655,34 @@ class Reconciler:
                           started=claim['since'], job_state=detail, status=status,
                           remedies=launch.remedies() if launch is not None else {})
         self._write(system, record, record.attempts + (attempt,), status)
-        return dataclasses.replace(state(*attempt_outcome(attempt, self.scheduler)),
-                                   attempts=n, fixed=True)
+        return dataclasses.replace(
+            state(*attempt_outcome(attempt, self.scheduler, record.engine.name)),
+            attempts=n, fixed=True)
 
     def _write(self, system, record, attempts, status):
         write_record(system_dir(self.run_dir, system),
                      dataclasses.replace(record, status=status, attempts=attempts))
 
-    def _outcome(self, path, attempt):
-        """``attempt_outcome``, with the details of an error of pw.x read from its output."""
-        outcome, reason = attempt_outcome(attempt, self.scheduler)
+    def _outcome(self, path, record):
+        """``attempt_outcome`` of the last attempt of a record, with the details of an error of
+        pw.x read from its output, or the error of a failed MLIP executor."""
+        attempt = record.attempts[-1]
+        outcome, reason = attempt_outcome(attempt, self.scheduler, record.engine.name)
+        if reason == EXECUTOR_NOT_STARTED:
+            # The batches of the job of the attempt, in the groups that list it.
+            logs = [str(log) for group in self._groups(record.system, record.calc_id, attempt.n)
+                    for log in sorted(job_dir(self.run_dir, group).glob(
+                        f'batch_{attempt.job_id or "local"}_*/{BATCH_LOG_FILE}'))]
+            return outcome, (f'{EXECUTOR_NOT_STARTED}: exit code {attempt.exit_code} of bash, '
+                             f'{NOT_STARTED_EXIT_CODES[attempt.exit_code]}; check run_command '
+                             f'of [execution]; log: {", ".join(logs) or "not found"}')
+        if reason == EXECUTOR_ERROR:
+            result = path / (attempt.output.path if attempt.output is not None else RESULT_FILE)
+            try:
+                error = json.loads(result.read_text(encoding='utf-8'))['error']
+            except (OSError, ValueError, KeyError, TypeError) as failure:
+                return outcome, f'{EXECUTOR_ERROR}; details not read from {result}: {failure}'
+            return outcome, f'{EXECUTOR_ERROR}: {error} (result: {result})'
         if reason != PW_ERROR:
             return outcome, reason
         output = path / (attempt.output.path if attempt.output is not None else OUTPUT_FILE)

@@ -3,14 +3,17 @@
 
 """Preparation of the calculations of a step in their directories, and their replacement.
 
-A calculation is given as the settings make it now, nothing written (e.g.
-``QECalculation``): its ``calc_id``, the texts of its input and of the extxyz
-of its structure, its record before any attempt, and the changes made to the
-settings. ``prepare_calculations`` writes, in
-``<run>/systems/<system>/<step>/<label>/``, ``input.pwi``,
+A calculation is given as the settings make it now, nothing written
+(``QECalculation`` or ``MlipCalculation``, made by the engine of the
+settings: ``workflow_calculation``): its ``calc_id``, the texts of its input
+and of the extxyz of its structure, its record before any attempt, and the
+changes made to the settings. ``prepare_calculations`` writes, in
+``<run>/systems/<system>/<step>/<label>/``, the input of its engine
+(``input.pwi`` for pw.x, ``input.json`` for an MLIP),
 ``structure_in.extxyz``, ``input.ppi`` for a calculation that also gives the
 charge density, and, last, ``record.json``: a directory with those files and
-no record is a preparation interrupted, written again.
+no record is a preparation interrupted, written again. A calculation whose
+record is of another engine has another fingerprint: it is ``changed``.
 
 What is already on disk is compared first (``check_calculations``), and
 nothing is overwritten:
@@ -68,7 +71,7 @@ from dataclasses import dataclass
 from triboworkflow.core.store import read_record, write_record, write_text
 from triboworkflow.core.store.record import RECORD_FILE, split_calc_id
 from triboworkflow.core.structures import StructureError
-from triboworkflow.engines.qe.prepare import qe_calculation
+from triboworkflow.engines.base import adapter
 
 from .archive import read_claim
 from .layout import (CLAIM_FILE, DENSITY_FILE, INPUT_FILE, OUTDIR, PP_INPUT_FILE,
@@ -80,9 +83,6 @@ logger = logging.getLogger(__name__)
 
 CHECK_KINDS = ('new', 'interrupted', 'current', 'kept', 'changed')
 REPLACED_KINDS = ('kept', 'changed')
-
-# Files that a preparation writes before the record.
-_PREPARED_FILES = (INPUT_FILE, STRUCTURE_IN_FILE, PP_INPUT_FILE)
 
 
 class PreparationError(ValueError):
@@ -126,15 +126,18 @@ class CalcCheck:
 
 def workflow_calculation(system, calc_id, calc_type, structure, kpoints, settings,
                          density=False):
-    """A pw.x calculation of the workflows, with its own ``prefix`` and ``outdir``.
+    """A calculation of the workflows, made by the engine of the settings.
 
-    ``qe_calculation`` with ``prefix = calc_prefix(calc_id)`` and ``outdir =
-    OUTDIR``; the other parameters are the same. With ``density`` (decided
-    by the step) the calculation also gives the charge density, which pp.x
-    writes in ``DENSITY_FILE``.
+    ``prepare`` of the adapter of ``settings.engine`` (``engines.base``), with
+    ``prefix = calc_prefix(calc_id)`` and ``outdir = OUTDIR`` for pw.x; the
+    other parameters are the same. With ``density`` (decided by the step)
+    the calculation also gives the charge density, which pp.x writes in
+    ``DENSITY_FILE``. ``kpoints`` are those of pw.x: an MLIP does not read
+    them.
     """
-    return qe_calculation(system, calc_id, calc_type, structure, kpoints, settings,
-                          calc_prefix(calc_id), OUTDIR, DENSITY_FILE if density else None)
+    return adapter(settings.engine).prepare(system, calc_id, calc_type, structure, kpoints,
+                                            settings, calc_prefix(calc_id), OUTDIR,
+                                            DENSITY_FILE if density else None)
 
 
 def _is_temporary(name):
@@ -146,14 +149,21 @@ def _pp_input_text(calc):
     return getattr(calc, 'pp_input_text', None)
 
 
+def _input_file(calc):
+    """Prepared input of a calculation: that of the engine of its record."""
+    return adapter(calc.record.engine.name).input_file
+
+
 def _check(run_dir, system, calc):
     calc_id = calc.calc_id
     path = calc_dir(run_dir, system, calc_id)
+    input_file = _input_file(calc)
     if not (path / RECORD_FILE).exists():
         if not path.exists():
             return CalcCheck(calc_id, 'new')
+        prepared = (input_file, STRUCTURE_IN_FILE, PP_INPUT_FILE)
         other = sorted(p.name for p in path.iterdir()
-                       if p.name not in _PREPARED_FILES and not _is_temporary(p.name))
+                       if p.name not in prepared and not _is_temporary(p.name))
         if not other:
             return CalcCheck(calc_id, 'interrupted')
         return CalcCheck(calc_id, 'changed', (f'no {RECORD_FILE}, and the directory holds '
@@ -165,14 +175,14 @@ def _check(run_dir, system, calc):
     if record.fingerprint != calc.record.fingerprint:
         return CalcCheck(calc_id, 'changed', ('fingerprint differs from the settings',))
     reasons, warnings = [], []
-    if not (path / INPUT_FILE).is_file():
-        reasons.append(f'{INPUT_FILE} missing')
+    if not (path / input_file).is_file():
+        reasons.append(f'{input_file} missing')
     else:
-        difference = calc.input_differences((path / INPUT_FILE).read_text(encoding='utf-8'))
+        difference = calc.input_differences((path / input_file).read_text(encoding='utf-8'))
         if difference.kind == 'other':
-            reasons.append(f'{INPUT_FILE} differs from the one the settings give beyond the keys '
+            reasons.append(f'{input_file} differs from the one the settings give beyond the keys '
                            'of the attempts and resources (changed by hand?)')
-        warnings += [f'{INPUT_FILE}: {message}' for message in difference.messages()]
+        warnings += [f'{input_file}: {message}' for message in difference.messages()]
     if not (path / STRUCTURE_IN_FILE).is_file():
         reasons.append(f'{STRUCTURE_IN_FILE} missing')
     else:
@@ -347,9 +357,10 @@ def _write(run_dir, system, calc):
     """Write inputs, extxyz and, last, the record of a calculation; log its changes."""
     path = calc_dir(run_dir, system, calc.calc_id)
     path.mkdir(parents=True, exist_ok=True)
-    write_text(path / INPUT_FILE, calc.input_text)
+    input_file = _input_file(calc)
+    write_text(path / input_file, calc.input_text)
     write_text(path / STRUCTURE_IN_FILE, calc.structure_text)
-    files = {'input': INPUT_FILE, 'structure': STRUCTURE_IN_FILE}
+    files = {'input': input_file, 'structure': STRUCTURE_IN_FILE}
     pp_text = _pp_input_text(calc)
     if pp_text is not None:
         write_text(path / PP_INPUT_FILE, pp_text)

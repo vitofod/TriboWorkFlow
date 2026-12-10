@@ -128,7 +128,8 @@ def prepare(args):
             'exit': EXIT_CODES[i % len(EXIT_CODES)]}))
         store.write_record(sdir, store.Record(
             system=SYSTEM, step=STEP, label=f'c{i:03d}', calc_type='fake',
-            engine=store.Engine('fake', FAKE_FILE), energy_model={'fake': True},
+            # The engine of the group (qe): the worker runs only the records of its engine.
+            engine=store.Engine('qe', FAKE_FILE), energy_model={'fake': True},
             fingerprint=store.fingerprint({'fake': i}),
             files={'input': layout.INPUT_FILE, 'output': layout.OUTPUT_FILE}))
         calculations.append(Launch.initial(SYSTEM, calc_id))

@@ -19,7 +19,8 @@ not (DeePMD would otherwise fall back to the CPU without a warning).
 Files, all in the directory of ``job.json``:
 
 - ``job.json`` (input): see below;
-- ``structure_in.extxyz`` (input): cell, positions and constraints (``move_mask``) of the atoms;
+- ``structure_in.extxyz`` (input): cell, positions and constraints (``move_mask``) of the atoms,
+  or the file named by ``structure`` in ``job.json``;
 - ``structure_last.extxyz`` (output): the structure after every step, replaced atomically; the
   last one is where a new attempt restarts from, however the execution ended;
 - ``optimizer.log`` (output): log of the optimizers of ASE (relaxation only);
@@ -33,6 +34,9 @@ calculator, ``{'factory': 'module:function', 'args': [...], 'kwargs': {...}}`` (
 : path of the model, recorded as resolved. ``fmax`` (eV/Å) and ``maxsteps`` : convergence
 threshold and steps of each optimizer (relaxation only). ``max_seconds`` : time budget of the
 whole execution, model loading included, or null; it is checked between two steps.
+``structure`` (optional) : the extxyz the calculation starts from, in the directory of the job;
+``structure_in.extxyz`` when not given. A new attempt of a relaxation starts from the last
+structure of the previous one, with the constraints of ``structure_in.extxyz``.
 
 ``result.json``: ``{'ok': false, 'error': ...}`` if the execution failed, else ``ok`` true and
 
@@ -281,7 +285,7 @@ def run_job(job_path, calculator=None, started=None, device=None):
         raise ValueError(f'calculation {calculation!r}: only "scf" and "relax"')
     deadline = math.inf if job['max_seconds'] is None else started + job['max_seconds']
     device = check_cuda() if device is None else device
-    atoms = read(directory / STRUCTURE_FILE, format='extxyz')
+    atoms = read(directory / job.get('structure', STRUCTURE_FILE), format='extxyz')
     atoms.calc = load_calculator(job['model']) if calculator is None else calculator
     last_structure = directory / LAST_STRUCTURE_FILE
 

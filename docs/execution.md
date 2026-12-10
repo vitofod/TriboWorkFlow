@@ -74,8 +74,12 @@ jobscript (`execution/jobs.py`):
   `unchanged`, `remedy`, `manual`), the level of the remedies and, above
   level 1, the values of the level and the effective values at level 1, and
   whether it continues the previous attempt from `OUT/` (`restart`). A new
-  attempt of a calculation always goes in a new group. `schema_version` is
-  4; this version reads no other.
+  attempt of a calculation always goes in a new group. The manifest also
+  carries the `engine` of the run (`qe` or `mlip-torchsim`) and its
+  `resources` (`max_active`, `max_atoms` of `[execution.engines.mlip-torchsim]`,
+  empty with `qe`): a worker refuses a calculation whose record has another
+  engine, and leaves it free. `schema_version` is 5; a manifest of schema 4,
+  written before the engines, is read as `qe`.
 - `jobscript.sh`: the jobscript of `[execution]`, copied byte for byte, with
   one line added at the end:
 
@@ -85,7 +89,9 @@ jobscript (`execution/jobs.py`):
 
   The jobscript of the user is never changed. It sets the resources and the
   environment (modules, virtual environment) and must not launch pw.x
-  itself.
+  itself. With `mlip-torchsim` the worker runs the calculations it takes in
+  one batch, with one command ([mlip_torchsim.md](mlip_torchsim.md),
+  *In the workflow*).
 - `submitted.json`: the ids of the jobs, each added right after its
   submission. Before each submission it gets the time it starts
   (`pending`), replaced by the id as soon as the scheduler gives it: an
@@ -332,7 +338,10 @@ Before a calculation runs again, its last attempt is archived
 after a check of their digests, with `structure_out.extxyz` when the output
 was parsed, `trajectory.extxyz` when written and, after pp.x, `output.ppo` and `density.filplot` (checked
 against the digests of the post-processing; `input.ppi` stays in place),
-the record gets the new paths, and the claim is removed last. An interrupted archiving is completed by running it again.
+the record gets the new paths, and the claim is removed last. With
+`mlip-torchsim` the files are `job.json` and `result.json` (checked against
+their digests), `structure_start.extxyz`, `structure_last.extxyz`,
+`optimizer.log` and `structure_out.extxyz`. An interrupted archiving is completed by running it again.
 An attempt still recorded as `running` is not archived; the archiving does
 not touch `OUT/`, which the next attempt continues from or the worker
 removes before an attempt from scratch. An attempt is archived only when it

@@ -38,8 +38,10 @@ The inputs (``adhesion_inputs``) come from the document of the system, which
 ``check_prerequisites`` requires current: the slabs of ``match`` and the
 entries of the PES. The structures, the constraints and the k-point grid of
 each calculation are those of the vendored workflow code (``VaspInputSet``),
-with the grid from ``[k_points].kdens``; the pw.x input is written from them
-(``preparation.workflow_calculation``).
+with the grid from ``[k_points].kdens``; the input of the engine is written
+from them (``preparation.workflow_calculation``). An MLIP takes the
+structures and the constraints; it has no k-points, and the grid, made with
+the default density of the vendored code, is not used.
 
 The analysis (``AdhesionStep.analyse``) uses the records of the calculations
 only when each one is complete with the fingerprint of the settings and the
@@ -105,6 +107,7 @@ import copy
 import io
 import logging
 import warnings
+from pathlib import Path
 from dataclasses import dataclass, field
 
 from pymatgen.core.structure import Structure
@@ -113,7 +116,7 @@ from pymatgen.io.vasp.sets import BadInputSetWarning
 from triboworkflow.core.settings import SettingsError
 from triboworkflow.core.store import (PrerequisiteError, Provenance, StoreError, SystemWriter,
                                       check_energy_model, check_prerequisites, is_done,
-                                      read_record, read_system)
+                                      read_record, read_system, upstream_item)
 from triboworkflow.core.store.legacy import TASKS, LegacyStore
 from triboworkflow.execution.layout import system_dir
 from triboworkflow.execution.orchestrator import Step
@@ -194,6 +197,13 @@ class AdhesionInputs:
         the ``calc_type`` and the k-points of ``VaspInputSet``.
     printed : str
         What the vendored code printed.
+    upstream : dict
+        For the entries of ``read`` that come from a calculation of the PES,
+        by name, the ``calc_id`` of the calculation that gave them; the slabs
+        and shifts of ``match`` come from no calculation. Its record is read
+        by ``adhesion_provenance`` only.
+    system_dir : pathlib.Path or None
+        Directory of the system, where those records are.
     """
 
     pes: str
@@ -206,6 +216,8 @@ class AdhesionInputs:
     parameters: dict
     points: list = field(default_factory=list)
     printed: str = ''
+    upstream: dict = field(default_factory=dict)
+    system_dir: Path | None = None
 
 
 # --- inputs ---------------------------------------------------------------------------
@@ -328,9 +340,9 @@ def adhesion_inputs(run_dir, system, settings):
     Raises
     ------
     SettingsError
-        If the k-points are not given by their density (``[k_points]
-        mode = "kdens"``): the cell of the interface is known only after the
-        matching.
+        With pw.x, if the k-points are not given by their density
+        (``[k_points] mode = "kdens"``): the cell of the interface is known
+        only after the matching.
     PrerequisiteError
         If the document of the system, an entry of ``match`` or an entry of
         the PES is missing, or a site of the static PES has no shifts.
@@ -353,7 +365,7 @@ def adhesion_inputs(run_dir, system, settings):
     if (pes, kind) == ('pes', 'short'):
         raise SettingsError('interface.adhesion.type', "'short' needs pes = 'pes_scf'",
                             settings.source)
-    if settings.k_points.mode != 'kdens':
+    if settings.engine == 'qe' and settings.k_points.mode != 'kdens':
         raise SettingsError('k_points.mode', f'the step {STEP} takes the k-point grid from its '
                             'density (mode = "kdens"): the cell of the interface is known only '
                             'after the matching', settings.source)
@@ -374,12 +386,19 @@ def adhesion_inputs(run_dir, system, settings):
         sites = (read['min_site'], read['max_site'])
         if kind == 'short':
             read.update(_fetch(field_, system, site_inputs(sites), pes))
+        names = ('min_site', 'max_site') + (('min_input', 'max_input') if kind == 'short' else ())
+        site_of = dict(zip(names, sites * 2))
+    else:
+        # The structures of the minimum and of the maximum are those of their sites.
+        site_of = {'min': read_one_entry(field_, [pes, 'energy', 'min_site']),
+                   'max': read_one_entry(field_, [pes, 'energy', 'max_site'])}
 
     # The vendored code prints, warns about the POTCAR functional of the VASP
     # input set, which pw.x does not use, and about the interface that
     # fix_interface is given without a reference (the case it is used for).
     printed = io.StringIO()
-    comp_params = {'kdens': settings.k_points.kdens}
+    # An MLIP has no k-points: the grid of the default density is made and not used.
+    comp_params = {'kdens': settings.k_points.kdens} if settings.engine == 'qe' else {}
     with contextlib.redirect_stdout(printed), warnings.catch_warnings():
         warnings.filterwarnings('ignore', 'Overriding the POTCAR functional', BadInputSetWarning)
         warnings.filterwarnings('ignore', 'Interface_init not provided')
@@ -422,7 +441,9 @@ def adhesion_inputs(run_dir, system, settings):
                   'comp_params': comp_params}
     return AdhesionInputs(pes=pes, type=kind, settings=settings, ids=ids, read=read, sites=sites,
                           init=init, parameters=parameters, points=points,
-                          printed=printed.getvalue())
+                          printed=printed.getvalue(),
+                          upstream={name: f'{pes}/{site}' for name, site in site_of.items()},
+                          system_dir=sdir)
 
 
 def adhesion_calculations(system, inputs):
@@ -451,10 +472,18 @@ def adhesion_provenance(inputs, calculations):
     -------
     Provenance
         The parameters of the step, the calculations and the content of the
-        entries of the document read.
+        entries of the document read, with the calculations of the PES that
+        gave them (``upstream_item``, from their records).
+
+    Raises
+    ------
+    StoreError, OSError
+        If a record of those calculations of the PES cannot be read.
     """
+    upstream = {name: upstream_item(inputs.system_dir, inputs.pes, calc_id)
+                for name, calc_id in inputs.upstream.items()}
     return Provenance.build(STEP, parameters=inputs.parameters, calculations=calculations,
-                            inputs=inputs.read)
+                            inputs=inputs.read, upstream=upstream)
 
 
 # --- the entries ----------------------------------------------------------------------

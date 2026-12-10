@@ -5,17 +5,23 @@
 
 ``system.json`` holds::
 
-    {"schema_version": 1,
+    {"schema_version": 2,
      "document": {...},
      "provenance": [{"path": [...], "step": "...", "parameters": {...},
                      "calculations": {...}, "inputs": {...}, "files": {...},
-                     "results": {...}, "fingerprint": "sha256:..."}]}
+                     "results": {...}, "upstream": {...},
+                     "fingerprint": "sha256:..."}]}
 
 ``document`` is the aggregated data of the system, with the historic keys of
 the workflows (``structure``, ``comp_params``, ``inter_params``, ``highsym``,
 ``pes``, ``adhesion``, ...); it is null until the document is created.
 ``provenance`` tells, for each entry written by an analysis, what the entry
-was computed from (``Provenance``).
+was computed from (``Provenance``), and, for the structures and sites read
+from the entries of a previous step, the calculation that gave them
+(``upstream``: step, ``calc_id``, engine and fingerprint of its energy
+model). ``upstream`` documents where the data come from and is not part of
+the fingerprint: the content read already is. A ``system.json`` of schema 1
+is read with ``upstream`` empty.
 
 Updates merge leaves. Setting a dict at a path sets each of its leaves
 (values that are not dicts; lists are leaves) and keeps the other keys met on
@@ -64,7 +70,9 @@ from .fingerprint import (canonical_json, check_fingerprint, content_digest, fil
 from .record import (can_reuse, check_keys, check_name, read_record, reuse_problem,
                      split_calc_id)
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
+# Versions read: the provenance of schema 1 has no upstream, read as empty.
+READ_VERSIONS = (1, 2)
 SYSTEM_FILE = 'system.json'
 LOCK_FILE = 'system.json.lock'
 # Seconds a writer waits for the lock taken by another, and between two tries.
@@ -75,7 +83,8 @@ LOCK_POLL = 1.0
 
 _SYSTEM_KEYS = ('schema_version', 'document', 'provenance')
 _PROVENANCE_KEYS = ('path', 'step', 'parameters', 'calculations', 'inputs', 'files',
-                    'results', 'fingerprint')
+                    'results', 'upstream', 'fingerprint')
+_UPSTREAM_KEYS = ('step', 'calc_id', 'engine', 'energy_model')
 
 
 class LockError(StoreError):
@@ -115,6 +124,36 @@ def _overlap(a, b):
     return a[:n] == b[:n]
 
 
+def upstream_item(system_dir, step, calc_id):
+    """Where a structure or a site read from the entries of a previous step comes from.
+
+    Parameters
+    ----------
+    system_dir : path-like
+        Directory of the system, with the records.
+    step : str
+        Step that wrote the entry read.
+    calc_id : str
+        Calculation of that step that gave the structure or the site.
+
+    Returns
+    -------
+    dict
+        ``step``, ``calc_id``, ``engine`` (``name`` and ``program`` of the
+        record) and ``energy_model``, the fingerprint of the energy model of
+        the record.
+
+    Raises
+    ------
+    StoreError, OSError
+        If the record cannot be read.
+    """
+    record = read_record(system_dir, calc_id)
+    return {'step': step, 'calc_id': calc_id,
+            'engine': {'name': record.engine.name, 'program': record.engine.program},
+            'energy_model': fingerprint(record.energy_model, f'{calc_id}: energy model')}
+
+
 @dataclass(frozen=True)
 class Provenance:
     """What an entry of the document was computed from.
@@ -136,6 +175,12 @@ class Provenance:
         {calc_id: digest of the results} actually consumed, for every
         calculation in ``calculations``; empty in an expected provenance,
         which is known before the results.
+    upstream : dict, optional
+        {name: item} for the structures and sites read from the entries of a
+        previous step: ``step``, ``calc_id`` of the calculation that gave
+        them, ``engine`` (``name`` and ``program``) and ``energy_model``,
+        the fingerprint of its energy model (``upstream_item``). Not part of
+        the fingerprint.
 
     Notes
     -----
@@ -152,6 +197,7 @@ class Provenance:
     inputs: dict
     files: dict
     results: dict = field(default_factory=dict)
+    upstream: dict = field(default_factory=dict)
 
     def __post_init__(self):
         check_name(self.step, 'provenance.step')
@@ -174,9 +220,21 @@ class Provenance:
         if unknown:
             raise StoreError(f'provenance.results: {", ".join(unknown)} not in calculations')
         object.__setattr__(self, 'parameters', copy.deepcopy(self.parameters))
+        if not isinstance(self.upstream, dict):
+            raise StoreError('provenance.upstream: a JSON object is required')
+        for name, item in self.upstream.items():
+            where = f'provenance.upstream[{name!r}]'
+            check_keys(item, _UPSTREAM_KEYS, where)
+            check_name(item['step'], f'{where}.step')
+            split_calc_id(item['calc_id'])
+            check_keys(item['engine'], ('name', 'program'), f'{where}.engine')
+            check_fingerprint(item['energy_model'], f'{where}.energy_model')
+        check_json_value(self.upstream, 'provenance.upstream')
+        object.__setattr__(self, 'upstream', copy.deepcopy(self.upstream))
 
     @classmethod
-    def build(cls, step, parameters=None, calculations=None, inputs=None, files=None):
+    def build(cls, step, parameters=None, calculations=None, inputs=None, files=None,
+              upstream=None):
         """Provenance of an entry from what it was computed from.
 
         Parameters
@@ -191,6 +249,9 @@ class Provenance:
             {name: data} read from other entries; digested here.
         files : dict, optional
             {name: path} of the files read; digested here.
+        upstream : dict, optional
+            {name: item} of the structures and sites read from a previous
+            step (``upstream_item``).
 
         Returns
         -------
@@ -201,7 +262,8 @@ class Provenance:
                    calculations=dict(calculations or {}),
                    inputs={name: content_digest(value, f'inputs[{name!r}]')
                            for name, value in (inputs or {}).items()},
-                   files={name: file_digest(path) for name, path in (files or {}).items()})
+                   files={name: file_digest(path) for name, path in (files or {}).items()},
+                   upstream=upstream or {})
 
     def with_results(self, records):
         """The same provenance with the digests of the results consumed.
@@ -240,7 +302,7 @@ class Provenance:
 
     @property
     def fingerprint(self):
-        """Fingerprint of what the entry is computed from (results excluded)."""
+        """Fingerprint of what the entry is computed from (results and upstream excluded)."""
         return fingerprint({'step': self.step, 'parameters': self.parameters,
                             'calculations': self.calculations, 'inputs': self.inputs,
                             'files': self.files})
@@ -251,16 +313,23 @@ class Provenance:
                 'parameters': copy.deepcopy(self.parameters),
                 'calculations': dict(self.calculations), 'inputs': dict(self.inputs),
                 'files': dict(self.files), 'results': dict(self.results),
-                'fingerprint': self.fingerprint}
+                'upstream': copy.deepcopy(self.upstream), 'fingerprint': self.fingerprint}
 
     @classmethod
-    def from_dict(cls, data):
-        """Path and provenance from their JSON object; the fingerprint is checked."""
+    def from_dict(cls, data, version=SCHEMA_VERSION):
+        """Path and provenance from their JSON object; the fingerprint is checked.
+
+        ``version`` is the schema of ``system.json``: with 1, the object has no
+        ``upstream``, read as empty.
+        """
+        if version == 1:
+            check_keys(data, [key for key in _PROVENANCE_KEYS if key != 'upstream'], 'provenance')
+            data = {**data, 'upstream': {}}
         check_keys(data, _PROVENANCE_KEYS, 'provenance')
         path = entry_path(data['path'])
         provenance = cls(step=data['step'], parameters=data['parameters'],
                          calculations=data['calculations'], inputs=data['inputs'],
-                         files=data['files'], results=data['results'])
+                         files=data['files'], results=data['results'], upstream=data['upstream'])
         if provenance.fingerprint != data['fingerprint']:
             raise StoreError(f'provenance of {_show(path)}: the stored fingerprint does not '
                              'match its content')
@@ -467,12 +536,12 @@ class SystemDocument:
         try:
             check_keys(data, _SYSTEM_KEYS, SYSTEM_FILE)
             version = data['schema_version']
-            if type(version) is not int or version != SCHEMA_VERSION:
+            if type(version) is not int or version not in READ_VERSIONS:
                 raise StoreError(f'schema_version: {version!r}; this version reads '
-                                 f'{SCHEMA_VERSION}')
+                                 f'{" and ".join(map(str, READ_VERSIONS))}')
             if not isinstance(data['provenance'], list):
                 raise StoreError('provenance: a JSON array is required')
-            provenance = dict(Provenance.from_dict(item) for item in data['provenance'])
+            provenance = dict(Provenance.from_dict(item, version) for item in data['provenance'])
             return cls(data['document'], provenance)
         except StoreError as err:
             raise StoreError(f'{source}: {err}' if source else str(err)) from None

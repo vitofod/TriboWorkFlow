@@ -31,7 +31,7 @@ from .record import (Attempt, AttemptFile, DensityRun, Engine, Record, Status, c
                      check_energy_model, identity_differences, iter_records, read_record,
                      record_path, reuse_problem, unknown_parts, write_record)
 from .system import (LockError, PrerequisiteError, Provenance, SystemDocument, SystemWriter,
-                     check_prerequisites, entry_is_current, is_done, read_system)
+                     check_prerequisites, entry_is_current, is_done, read_system, upstream_item)
 
 __all__ = ['Attempt', 'AttemptFile', 'DensityRun', 'Engine', 'LockError', 'PrerequisiteError',
            'Provenance', 'Record',
@@ -40,5 +40,5 @@ __all__ = ['Attempt', 'AttemptFile', 'DensityRun', 'Engine', 'LockError', 'Prere
            'check_prerequisites', 'content_digest', 'entry_is_current', 'file_digest',
            'fingerprint', 'identity_differences', 'is_done', 'iter_records', 'read_json',
            'read_record', 'read_system',
-           'record_path', 'reuse_problem', 'unknown_parts', 'write_json', 'write_record',
-           'write_text']
+           'record_path', 'reuse_problem', 'unknown_parts', 'upstream_item', 'write_json',
+           'write_record', 'write_text']

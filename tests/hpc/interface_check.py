@@ -58,6 +58,11 @@ Topics, one verdict each unless said otherwise:
     interface against the cell of the PES; ``shear.output`` against the entries.
 ``accounting``
     The states of the jobs in the file of ``sacct``.
+
+A run with an MLIP (``[interface] engine = "mlip-torchsim"``) has no spin polarization, no
+magnetization and no ``charge``: ``spin`` and ``magnetization`` are ``not observed``; the
+energy of each point of the PES is compared with the one of its ``result.json``, in eV; the
+adhesion has no k-points.
 """
 
 import argparse
@@ -168,7 +173,7 @@ class InterfaceReport:
     def __init__(self, run_dir, sacct=None):
         from triboworkflow.cli.run import load_run, system_name
         from triboworkflow.core.store import read_json, read_system
-        from triboworkflow.execution.layout import INPUT_FILE, system_dir
+        from triboworkflow.execution.layout import RECORD_FILE, system_dir
 
         self.run_dir = Path(run_dir).resolve()
         self.settings = load_run(self.run_dir)
@@ -183,8 +188,9 @@ class InterfaceReport:
             if state.is_file() else None
         self.sacct = read_sacct(sacct) if sacct else {}
         self.findings = Findings()
+        # Every calculation prepared has a record, whatever its engine.
         self.calc_ids = sorted(path.parent.relative_to(self.sdir).as_posix()
-                               for path in self.sdir.glob(f'*/*/{INPUT_FILE}'))
+                               for path in self.sdir.glob(f'*/*/{RECORD_FILE}'))
         self.records = {}
         self._load_records()
 
@@ -343,10 +349,13 @@ def check_calculations(rep):
             problems.append(f'{len(models)} energy models among the calculations of the step '
                             '(energies of different models are never combined)')
         versions = sorted({(r.observed or {}).get('version') or '?' for r in records.values()})
+        # The version observed is that of pw.x, or of the package of the model for an MLIP.
+        program = 'pw.x' if all(r.engine.name == 'qe' for r in records.values()) \
+            else 'package of the model'
         attempts = sum(len(r.attempts) for r in records.values())
         rep.findings.add('PROBLEM' if problems else 'ok', subject,
                          '; '.join(problems) or f'{len(records)} complete, parsing ok, observed '
-                         f'as expected (pw.x {", ".join(versions)}), one energy model, '
+                         f'as expected ({program} {", ".join(versions)}), one energy model, '
                          f'{attempts} attempts')
 
 
@@ -355,6 +364,10 @@ def check_spin(rep):
 
     if not rep.records:
         rep.findings.add('not observed', 'spin', 'no calculation prepared')
+        return
+    if rep.settings.engine != 'qe':
+        rep.findings.add('not observed', 'spin', f'engine {rep.settings.engine}: an MLIP has no '
+                         'spin polarization nor magnetization')
         return
     expected = {i + 1: s.starting_magnetization for i, s in enumerate(rep.settings.atomic_species)}
     nspins, problems = {}, []
@@ -479,15 +492,21 @@ def _calculation_of(calc_type):
 
 
 def _energy_of_output(rep, calc_id, record):
-    """Energy in eV from the last output of a calculation, or None if it is not there."""
+    """Energy in eV from the last output of a calculation, or None if it is not there.
+
+    pw.x prints it in Ry; the executor of an MLIP writes it in eV in ``result.json``.
+    """
     from triboworkflow.engines.qe.results import RY_TO_EV, read_pw_values
 
+    qe = record.engine.name == 'qe'
     attempt = record.attempts[-1] if record.attempts else None
     name = attempt.output.path if attempt is not None and attempt.output is not None \
-        else 'output.pwo'
+        else ('output.pwo' if qe else 'result.json')
     path = rep.path(calc_id) / name
     if not path.is_file():
         return None
+    if not qe:
+        return json.loads(path.read_text(encoding='utf-8')).get('energy')
     values = read_pw_values(path, _calculation_of(record.calc_type))
     ry = values.final_energy if values.final_energy is not None else values.energy
     return None if ry is None else ry * RY_TO_EV
@@ -581,7 +600,7 @@ def check_pes(rep, name):
             checked += 1
             if abs(read - output['energy']) > 1e-8 * max(1.0, abs(read)):
                 problems.append(f'{calc_id}: energy {output["energy"]!r} eV in the entry, '
-                                f'{read!r} eV in the output (Ry x RY_TO_EV)')
+                                f'{read!r} eV in the output (pw.x: Ry x RY_TO_EV)')
     grid = dig(entry, 'energy', 'grid', 'hs_unique_ev')
     energies = []
     if not grid:
@@ -608,7 +627,7 @@ def check_pes(rep, name):
     note = f'; {missing_output} outputs not in the copy' if missing_output else ''
     rep.findings.add('ok' if not missing_output else 'note', subject,
                      f'{len(entry["data"])} points with the keys of the entries, energy in eV '
-                     f'equal to the output in Ry on {checked}, sorted, min_site '
+                     f'equal to the output on {checked}, sorted, min_site '
                      f'{entry["energy"]["min_site"]}, spread {spread:.4g} eV{note}')
 
 
@@ -749,7 +768,8 @@ def check_adhesion(rep):
                      f'on both slabs, energies recomputed from the entries: adhesion '
                      f'{entry["min_site"]["adhesion_energy_ev"]:.4f} eV at the lowest site, '
                      f'{entry["max_site"]["adhesion_energy_ev"]:.4f} eV at the highest, '
-                     f'corrugation {entry["corrugation_ev"]:.4f} eV; k-points {grids}')
+                     f'corrugation {entry["corrugation_ev"]:.4f} eV'
+                     + (f'; k-points {grids}' if grids else ''))
 
 
 def _interface(rep, label_site):

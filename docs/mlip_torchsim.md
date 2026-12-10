@@ -186,6 +186,71 @@ calculation by calculation, with `ase_job.ase_status`.
 A calculation without `result.json` restarts, in a new attempt, from
 its `structure_last.extxyz`, with new optimizers, as with ASE.
 
+## In the workflow
+
+With `[interface] engine = "mlip-torchsim"` every step that runs
+calculations (`pes`, `pes_scf`, `adhesion`, `ppes`; not `charge`) runs
+them with this engine ([configuration.md](configuration.md)). The steps,
+the groups of jobs, the orchestrator and the analyses are those of pw.x
+([execution.md](execution.md)); what changes is below.
+
+**Preparation.** Each calculation has `input.json` (the `job.json` of its
+first attempt without `max_seconds`), `structure_in.extxyz` and
+`record.json`, with the energy model and the fingerprint of the MLIP. No
+k-points enter the calculations.
+
+**Worker.** The manifest of a group carries the engine. A worker refuses a
+calculation whose record has another engine, and leaves it free. The worker
+of a group of `mlip-torchsim` (`execution/batch.py`):
+
+1. claims every calculation of the group still free, each with its own
+   claim and attempt, as with pw.x; those claimed by another worker are
+   left out, and the records of one batch must share one energy model;
+2. writes the attempt in each record, then its `job.json`: `input.json`
+   with `max_seconds`, the same for all, from the walltime of the job
+   minus the time already spent minus `max_seconds_margin`. A relaxation
+   relaunched to continue starts from `structure_start.extxyz`, the
+   positions of the last `structure_last.extxyz` with the constraints of
+   `structure_in.extxyz`;
+3. writes `batch.json` in `jobs/<group>/batch_<job>_<pid>/` and runs
+   there, once, `<run_command> <path of torchsim_run.py> batch.json >>
+   torchsim_run.log 2>&1`;
+4. closes each attempt from its `result.json`: states (`scf` is `n/a`),
+   reason of the stop, steps of each optimizer, and, when the geometry
+   converged, the results and `structure_out.extxyz`. A calculation
+   without `result.json` after the command ended has crashed.
+
+**Reconciliation.** A `result.json` missing while the job may still run
+(active, or its state not known) means wait. Once the end of the job is
+confirmed, every calculation that has its `result.json` is closed with
+it, and only the others are interrupted (`killed` or `crashed`, as the job
+ended).
+
+**Relaunches.**
+
+| Last attempt | Next |
+|---|---|
+| converged | done |
+| stopped at `max_steps` or `max_seconds` | relaunched unchanged, a relaxation from its last structure |
+| killed or crashed, no `result.json` | relaunched unchanged, a relaxation from its last structure when it wrote one, otherwise from `structure_in.extxyz` |
+| `ok` false (an error of the executor or of the model) | left to the user, with the error read from `result.json` |
+| the command did not start (exit code 126 or 127 of bash, e.g. a wrong `run_command`) | left to the user, with the `torchsim_run.log` of the batch, where bash wrote the error |
+
+The limits are those of pw.x: at most two unchanged relaunches in a row,
+then the user decides; a stop at the time limit doubles the walltime of
+the next job, up to `max_walltime`. A relaunch runs each optimizer again
+with `maxsteps` steps. An MLIP has no levels of remedies: `relaunch` by
+hand takes level 1 only.
+
+**Archiving.** Before the next attempt, `job.json`, `result.json`,
+`structure_start.extxyz`, `structure_last.extxyz`, `optimizer.log` and
+`structure_out.extxyz` move to `attempts/<n>/`.
+
+**Provenance.** The entries of `adhesion` and `ppes` record, in
+`upstream` of their provenance in `system.json`, the step, the
+calculation, the engine and the energy model of the structures they take
+from an earlier step ([store.md](store.md)).
+
 ## Environment
 
 The environment of the MLIP is separate from that of the workflow.
@@ -206,10 +271,11 @@ These modules have not yet been run with them on a GPU.
 
 - Molecular dynamics, a relaxation of the cell, other optimizers, the
   autobatchers of TorchSim and a run on CPU are not available.
-- These modules are not yet joined to the steps of the workflow. How a
-  worker takes the calculations of a group, writes `batch.json`, starts
-  the executor and keeps the states in the record is not done here.
+- The other MLIP backends (ASE, LAMMPS) are not engines of the workflow;
+  `charge` runs with pw.x only.
 - The following have not been checked: the loading of MACE-OMAT-0 by
   `MaceModel`, the memory of a real GPU, the gain over the same
-  calculations run one after another, and the differences between
-  batched and sequential results on a GPU. They need a GPU.
+  calculations run one after another, the differences between batched
+  and sequential results on a GPU, and a run of the workflow with a real
+  model (the tests use an executor with the EMT potential of ASE). They
+  need a GPU.

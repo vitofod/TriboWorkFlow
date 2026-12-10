@@ -269,16 +269,17 @@ The `pw.x` expected on the machine that runs the calculations.
 
 ## `[mlip]`
 
-The machine-learned interatomic potential (MLIP) of the calculations that use
-one. Optional; one model for the whole run. The table is read and checked,
-but no step uses it yet: the engines of `[interface]` are still `qe` only.
+The machine-learned interatomic potential (MLIP) of the calculations of a run
+with `[interface] engine = "mlip-torchsim"`: one model for the whole run.
+Required with that engine, together with `version`; with `qe` it is not read,
+and `check` lists it among the sections not used.
 
 | Key | Type | | Notes |
 |---|---|---|---|
 | `type` | str | R | `DP`, `MACE` or `MACE_MP`, written whole and with its case |
 | `path` | str | R | absolute path of the model file on the machine that runs the calculations: it starts with `/` |
 | `kwargs` | table | `{}` | keyword arguments of the function that loads the model, passed as written |
-| `version` | str | — | version of the package that loads the model, `major.minor` (every `major.minor.x`) or `major.minor.patch` |
+| `version` | str | — (R with an MLIP engine) | version of the package that loads the model, `major.minor` (every `major.minor.x`) or `major.minor.patch`; it enters the energy model and is compared with the version the executor finds |
 | `fmax` | float | `0.01` | eV/Å: a relaxation stops when no force on an atom is larger; > 0 |
 | `maxsteps` | int | `500` | largest number of steps of a relaxation; ≥ 1 |
 
@@ -358,6 +359,18 @@ combined with others.
   worst a calculation is run again). A `starting_magnetization` left out
   and one equal to 0 also count as different.
 
+With `engine = "mlip-torchsim"`:
+
+- **Energy model:** the backend (`torchsim`) and `type`, `path`, `kwargs`
+  and `version` of `[mlip]`. The energies of two models, or of the same
+  model with another `default_dtype`, are never combined; nor are those of
+  an MLIP and of pw.x.
+- **Fingerprint:** the engine, the energy model, the calculation type, the
+  structure as written in `structure_in.extxyz` (cell, elements, positions,
+  `move_mask`), `fmax` and the optimizers. `maxsteps` is outside it, as
+  `nstep` is for pw.x: a relaunch runs the optimizers again from the last
+  structure.
+
 ## `[generation]` (one calculation)
 
 Read only with `[structure]`, by `triboworkflow gen` (`cli.md`); in the
@@ -379,7 +392,7 @@ Needed only to run on HPC. No value is tied to a specific machine.
 |---|---|---|---|
 | `scheduler` | str | R | `slurm`, `pbs`, `torque`, `lsf`, `sge`, `htcondor`, `condor` (the names of Xsorb) |
 | `jobscript` | str | R | user jobscript, relative to the folder of the settings file: resources and environment of every job of the run (the calculations and, without `[execution.analysis]`, the analyses); copied for every group of jobs with the launch line added, never changed: write no line that runs `pw.x` or the worker (the package adds it), only the resources, the modules and the environment. Walltime and name of the jobs come from the settings (below) |
-| `run_command` | str | R | command up to the input file, e.g. `mpirun -np 4 pw.x -nk 2` for a jobscript with 4 MPI tasks: it runs inside the job, with the processes that the jobscript asks for, and nothing compares the two |
+| `run_command` | str | R | command up to the input file, e.g. `mpirun -np 4 pw.x -nk 2` for a jobscript with 4 MPI tasks: it runs inside the job, with the processes that the jobscript asks for, and nothing compares the two. With `engine = "mlip-torchsim"`, the Python of the environment of the MLIP (e.g. `/path/to/mlip-env/bin/python`): each job runs `<run_command> <path of torchsim_run.py> batch.json >> torchsim_run.log 2>&1`. `check` prints the line of the engine of the run |
 | `pp_command` | str | none | command of pp.x up to the input file, e.g. `mpirun -np 4 pp.x`, with the same MPI tasks as `run_command` and the jobscript: run after pw.x, in the same job, in the calculations that also give the charge density (the charge analysis, [qe_charge.md](qe_charge.md)); required only when such calculations are prepared or submitted, not empty. A pp.x that fails leaves the calculation to the user: fix the command, then `relaunch --step charge` |
 | `polling_interval` | int | R | > 0 s, time between two checks of the jobs |
 | `groups` | int | none | > 0, jobs (workers) over which the calculations of a group are spread, for the steps without `groups` in their section (below): 1 runs them one after the other, one per calculation runs them all at once; never more jobs than calculations are submitted. It is also the most jobs of the calculations of the step in the scheduler at the same time: the groups of the relaunches wait, as with `max_jobs`, until jobs of the step end. When a step that runs calculations has no value, give it on the command line (`--groups`); in a terminal the command asks for it, elsewhere it stops with an error |
@@ -387,6 +400,7 @@ Needed only to run on HPC. No value is tied to a specific machine.
 | `job_report_wait` | int | `3600` | > 0 s, time after its submission during which a job that the scheduler does not report is still waited for; after that it needs attention, and it is never submitted again automatically |
 | `max_jobs` | int | none | > 0, most jobs of the run in the scheduler at the same time, waiting or running (those of the run only, not those of other runs of the user): the others are submitted at the next checks, as those in the scheduler end, the groups in the order they were written. A submission whose answer was lost keeps its place until `resolve-submission` settles it. For the queues that limit the jobs of a user (e.g. a debug QoS with 4 jobs). Without it every job is submitted at once |
 | `max_walltime` | str | `"24:00:00"` | `"HH:MM:SS"` > 0, the longest walltime the scheduler gives a job on this machine: a calculation relaunched after stopping at its time limit gets the walltime of its step doubled for each such stop in a row, never more than this and never less than the walltime of the step ([execution.md](execution.md), *Relaunches after a stop at the time limit*) |
+| `engines` | table | `{}` | `[execution.engines.mlip-torchsim]`: resources of the GPU of the MLIP engine, outside the fingerprint (changing them computes nothing again): `max_active`, the most calculations running at once (default: all), and `max_atoms`, the most atoms in one call of the model at the start (default: no bound; halved when the GPU runs out of memory), integers ≥ 1. Another engine or key is an error; the table is not read with `qe`, and `check` notes it |
 | `pes`, `pes_scf`, `adhesion`, `ppes`, `charge`, `match`, `plotpes`, `plotpes_scf`, `shear` | table | see below | `[execution.<step>]`: walltime, jobs per group and options of the submission of the jobs of the step |
 
 Before each run the worker writes `max_seconds` in the input it runs: the
@@ -398,6 +412,12 @@ and the commands of the jobscript that run before the worker; 600 s is a
 starting value. Both values are recorded with each run. `max_seconds` in
 `[namelists.CONTROL]` of a workflow is an error: the walltime of the step
 gives it.
+
+With `engine = "mlip-torchsim"` the same time, computed once when the
+batch starts, is `max_seconds` of every calculation of the batch, in its
+`job.json`. A job takes every calculation of its group still free when it
+starts and runs them in one batch: with `groups = 1` one job runs them all;
+with more jobs the calculations go to the jobs that start first.
 
 ### `[execution.<step>]`
 
@@ -537,8 +557,29 @@ one ([execution.md](execution.md), *Analyses in a job of their own*).
 | `slabs` | list | R | two `[[interface.slabs]]` entries, slab 1 then slab 2: their order gives the name of the system (`<id1>_<id2>`) and the strain weights (`strain_weight_1` goes with slab 1); the slab on top is decided by the matching (see below) |
 | `steps` | list of str | R | steps to run, each at most once: `match`, `pes`, `pes_scf`, `plotpes`, `plotpes_scf`, `shear`, `adhesion`, `ppes`, `charge`; a step runs once the steps it needs are done, and among the steps that are ready the order of the list decides. `pes` is the potential energy surface relaxed along z, `pes_scf` the static one: two distinct steps, each run only when listed, also both; `plotpes` interpolates `pes` and `plotpes_scf` interpolates `pes_scf`, each run only when listed, also both ([interface.md](interface.md)); `adhesion` reads the PES chosen in `[interface.adhesion]`; `ppes` reads the interface that `adhesion` relaxed, of the kind of `[interface.adhesion]` and at the site of `[interface.ppes]`; `charge` reads the same interface and the density of the slabs; `shear` reads the PES relaxed along z that `plotpes` interpolated (so it needs `pes` and `plotpes`, not `pes_scf`). `match`, `plotpes`, `plotpes_scf` and `shear` are analysed in a job of their own (`[execution.analysis]`), or by hand (`analyse plotpes`) |
 | `set_bm` | bool | `true` | strain weights from the bulk moduli of the two materials |
-| `engine` | str | `"qe"` | engine of the steps that run calculations |
-| `engines` | table | `{}` | per-step engine for `pes`, `pes_scf`, `adhesion`, `ppes`, `charge`; only `qe` for now |
+| `engine` | str | `"qe"` | engine of every step that runs calculations, one for the whole run: `qe` (pw.x) or `mlip-torchsim` (the model of `[mlip]`, in batches on one GPU, [mlip_torchsim.md](mlip_torchsim.md)). `charge` needs the charge density of pw.x and is refused with `mlip-torchsim` |
+
+**The engine.** One engine computes every calculation of a run, so the
+energies that an analysis combines always come from one energy model. With
+`engine = "mlip-torchsim"`:
+
+- `[namelists]`, `[[atomic_species]]`, `[k_points]`, `[qe]` and
+  `pp_command` of `[execution]` are not read. Leave them out, or leave them as
+  they are in a file written for `qe`: `check` lists the ones given in one
+  note, and nothing else changes. The species are those of the structures;
+  `"auto"` is not resolved.
+- `[mlip]` with `version` is required; `run_command` of `[execution]` is the
+  Python of the environment of the MLIP, and
+  `[execution.engines.mlip-torchsim]` gives the resources of the GPU (see
+  `[execution]`).
+- The steps take no k-point density: `comp_params` in the provenance of
+  their entries is `{}`.
+- `charge` is refused: it needs the charge density of pw.x.
+
+Changing the engine of a run changes the fingerprints of all its
+calculations: `prepare` lists them as different, and `prepare <step>
+--replace` computes them again ([execution.md](execution.md), *Preparation
+and replacement*). A result of one engine is never reused for another.
 
 `[[interface.slabs]]`: a slab and its identifiers.
 

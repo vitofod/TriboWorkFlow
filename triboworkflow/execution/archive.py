@@ -4,8 +4,10 @@
 """Archiving of the last attempt of a calculation, before a new one.
 
 An attempt leaves in the calculation directory its claim, ``run.pwi`` and
-``output.pwo`` (``worker.py``). Before the calculation can run again, the
-attempt is archived:
+``output.pwo`` (``worker.py``); with an MLIP, ``job.json`` and ``result.json``
+in their place, with the start and last structures and the log of the
+optimizers (``batch.py``, ``ATTEMPT_FILES``). Before the calculation can run
+again, the attempt is archived:
 
 1. the number ``n`` of the attempt comes from the claim; an empty claim (a
    worker stopped right after creating it) gets the number the worker would
@@ -13,7 +15,8 @@ attempt is archived:
    with nothing else known;
 2. a record without attempt ``n`` (a worker stopped before writing it) gets
    it, with what the claim tells (job, host, time) and the rest null;
-3. ``run.pwi`` and ``output.pwo`` are moved to ``attempts/<n>/`` with
+3. ``run.pwi`` and ``output.pwo`` (with an MLIP ``job.json`` and
+   ``result.json``, then its other files) are moved to ``attempts/<n>/`` with
    ``os.replace``, after checking them against the digests recorded, and
    ``structure_out.extxyz`` with them when the output was parsed, and
    ``trajectory.extxyz`` when written (they have no digest: they are read
@@ -42,19 +45,33 @@ import os
 from triboworkflow.core.store import Attempt, AttemptFile, file_digest, read_record, write_record
 from triboworkflow.core.store.atomic import write_json
 
+from triboworkflow.engines.mlip.ase_run import RESULT_FILE
+from triboworkflow.engines.mlip.torchsim_engine import ATTEMPT_EXTRA_FILES
+from triboworkflow.engines.mlip.torchsim_job import JOB_FILE
+
 from .layout import (ATTEMPTS_DIR, CLAIM_FILE, DENSITY_FILE, OUTPUT_FILE, PP_OUTPUT_FILE,
                      RUN_INPUT_FILE, STRUCTURE_OUT_FILE, TRAJECTORY_FILE, attempt_dir, calc_dir,
                      system_dir)
 
 _CLAIM_KEYS = ('n', 'job_id', 'host', 'pid', 'since')
 RESTART_COUNT_KEY = 'restart_count'
-# Files of an attempt, moved to its archive: of the engine, the final
-# structure, the frames of a relaxation, and of the post-processing of the
-# charge density.
-ATTEMPT_FILES = (RUN_INPUT_FILE, OUTPUT_FILE, STRUCTURE_OUT_FILE, TRAJECTORY_FILE,
-                 PP_OUTPUT_FILE, DENSITY_FILE)
+# Input and output of the engine in an attempt, by engine: the attempt has their digests
+# (Attempt.input and Attempt.output).
+ENGINE_FILES = {'qe': (RUN_INPUT_FILE, OUTPUT_FILE), 'mlip-torchsim': (JOB_FILE, RESULT_FILE)}
+# Files of an attempt, moved to its archive, by engine. pw.x: its input and output, the final
+# structure, the frames of a relaxation, and the post-processing of the charge density. MLIP:
+# job and result of the executor, start and last structures, log of the optimizers, final
+# structure.
+ATTEMPT_FILES = {
+    'qe': (*ENGINE_FILES['qe'], STRUCTURE_OUT_FILE, TRAJECTORY_FILE, PP_OUTPUT_FILE,
+           DENSITY_FILE),
+    'mlip-torchsim': (*ENGINE_FILES['mlip-torchsim'], *ATTEMPT_EXTRA_FILES, STRUCTURE_OUT_FILE),
+}
 # Files of an attempt that only a worker writes, never there without a claim.
-_RUN_FILES = (RUN_INPUT_FILE, OUTPUT_FILE, PP_OUTPUT_FILE, DENSITY_FILE)
+RUN_FILES = {
+    'qe': (*ENGINE_FILES['qe'], PP_OUTPUT_FILE, DENSITY_FILE),
+    'mlip-torchsim': (*ENGINE_FILES['mlip-torchsim'], *ATTEMPT_EXTRA_FILES),
+}
 
 
 class ArchiveError(RuntimeError):
@@ -162,13 +179,15 @@ def archive_attempt(run_dir, system, calc_id, launch=None):
     sdir = system_dir(run_dir, system)
     claim_path = path / CLAIM_FILE
     if not claim_path.exists():
-        left = [name for name in _RUN_FILES if (path / name).exists()]
+        left = [name for name in dict.fromkeys(name for names in RUN_FILES.values()
+                                               for name in names) if (path / name).exists()]
         if left:
             raise ArchiveError(f'{path}: {", ".join(left)} without a claim: the attempt they '
                                'belong to is unknown')
         return None
 
     record = read_record(sdir, calc_id)
+    engine = record.engine.name
     # 1. Number of the attempt.
     claim = read_claim(claim_path)
     n = claim['n'] if claim is not None else len(record.attempts) + 1
@@ -198,10 +217,11 @@ def archive_attempt(run_dir, system, calc_id, launch=None):
     # 3. Files to the archive, once all of them are checked.
     archive = attempt_dir(path, n)
     post = attempt.density
-    recorded = {RUN_INPUT_FILE: attempt.input, OUTPUT_FILE: attempt.output,
+    input_name, output_name = ENGINE_FILES[engine]
+    recorded = {input_name: attempt.input, output_name: attempt.output,
                 PP_OUTPUT_FILE: post.output if post is not None else None,
                 DENSITY_FILE: post.density if post is not None else None}
-    for name in ATTEMPT_FILES:
+    for name in ATTEMPT_FILES[engine]:
         source, target = path / name, archive / name
         if source.exists() and target.exists():
             raise ArchiveError(f'{source} and {target} both exist; nothing was moved or deleted')
@@ -211,7 +231,7 @@ def archive_attempt(run_dir, system, calc_id, launch=None):
         for found in (source, target):
             if found.exists():
                 _check_digest(found, digest, f'attempt {n}')
-    for name in ATTEMPT_FILES:
+    for name in ATTEMPT_FILES[engine]:
         if (path / name).exists():
             archive.mkdir(parents=True, exist_ok=True)
             os.replace(path / name, archive / name)
@@ -222,7 +242,7 @@ def archive_attempt(run_dir, system, calc_id, launch=None):
         target = archive / name
         files[name] = (AttemptFile(f'{ATTEMPTS_DIR}/{n}/{name}', file_digest(target))
                        if target.exists() else None)
-    done = dataclasses.replace(attempt, input=files[RUN_INPUT_FILE], output=files[OUTPUT_FILE])
+    done = dataclasses.replace(attempt, input=files[input_name], output=files[output_name])
     if post is not None:
         done = dataclasses.replace(done, density=dataclasses.replace(
             post, output=files[PP_OUTPUT_FILE], density=files[DENSITY_FILE]))

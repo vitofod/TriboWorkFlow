@@ -436,6 +436,9 @@ class Orchestrator:
         Jobscript of the analyses (``jobs.analysis_jobscript_path``): the
         steps with ``Step.manual_analysis`` are analysed in a job of their
         own. None, the default: they are left to the user.
+    engine : str, optional
+        Engine of the calculations (``Settings.engine``), written in the
+        manifest of each group; ``'qe'`` by default.
 
     Raises
     ------
@@ -444,7 +447,7 @@ class Orchestrator:
     """
 
     def __init__(self, run_dir, systems, steps, manager, execution, jobscript,
-                 graph=INTERFACE_GRAPH, analysis_jobscript=None):
+                 graph=INTERFACE_GRAPH, analysis_jobscript=None, engine='qe'):
         self.run_dir = Path(run_dir)
         self.systems = list(systems)
         self.steps = dict(steps)
@@ -455,6 +458,7 @@ class Orchestrator:
         self.order = order_steps(list(self.steps), self.graph)
         self.manager = manager
         self.execution = execution
+        self.engine = engine
         self.jobscript = Path(jobscript)
         self.analysis_jobscript = None if analysis_jobscript is None else Path(analysis_jobscript)
         self.path = self.run_dir / STATE_FILE
@@ -1066,7 +1070,7 @@ class Orchestrator:
         walltime = self._walltime(group, name)
         if doublings:
             walltime = self.execution.relaunch_walltime(name, doublings)
-        manifest = Manifest.from_execution(group, launches, self.execution, walltime)
+        manifest = Manifest.from_execution(group, launches, self.execution, walltime, self.engine)
         write_job(self.run_dir, manifest, self.jobscript)
         self.manager.add_group(group, self._groups(name))
         logger.info('Group %s: %d calculations of %s/%s%s', group, len(launches), system, name,
