@@ -8,6 +8,7 @@ The model is ASE's EMT (``mlip_ase_helpers``): no MLIP library is installed, no 
 is a calculation of the workflow.
 """
 
+import hashlib
 import importlib.util
 import json
 import pathlib
@@ -72,14 +73,39 @@ def test_single_point(tmp_path):
 
 
 def test_observed(tmp_path):
-    result = run(tmp_path, slab(), calculation='scf', package='ase', model_path='/models/a.model')
+    model_path = tmp_path / 'a.model'
+    model_path.write_bytes(b'EMT test checkpoint')
+    result = run(tmp_path, slab(), calculation='scf', package='ase', model_path=str(model_path))
     observed = result['observed']
     assert observed['versions']['ase'] == ase.__version__
     assert observed['versions']['torch'] == helpers.FAKE_DEVICE['torch']
     assert observed['versions']['python'] == sys.version.split()[0]
     assert observed['device'] == helpers.FAKE_DEVICE['device']
-    assert observed['model_path'] == '/models/a.model'
+    assert observed['model_path'] == str(model_path)
+    assert observed['model_sha256'] == hashlib.sha256(model_path.read_bytes()).hexdigest()
     assert result['elapsed'] >= 0.0
+
+
+@pytest.mark.parametrize(('heads', 'requested', 'chosen'), [
+    (['single'], None, 'single'),
+    (['pbe', 'r2scan'], 'pbe', 'pbe'),
+    (['pbe', 'r2scan'], None, None),
+    (['pbe', 'r2scan'], 'unknown', None),
+])
+def test_head_selection_uses_the_checkpoint_heads(tmp_path, monkeypatch, heads, requested, chosen):
+    calculator = EMT()
+    calculator.available_heads = heads
+    calculator.head = requested if requested in heads else heads[-1]
+    monkeypatch.setattr(ase_run, 'load_calculator', lambda call: calculator)
+    model = {**helpers.EMT_CALL, 'kwargs': {} if requested is None else {'head': requested}}
+    result = run(tmp_path, slab(), calculation='scf', model=model)
+    if chosen is None:
+        assert not result['ok']
+        assert all(head in result['error'] for head in heads)
+    else:
+        assert result['ok']
+        assert result['observed']['head'] == chosen
+        assert result['observed']['heads'] == heads
 
 
 def test_package_not_installed_is_recorded_as_null(tmp_path):

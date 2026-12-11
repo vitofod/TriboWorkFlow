@@ -15,6 +15,7 @@ import re
 import shutil
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -48,6 +49,18 @@ def verdicts(run_dir, sacct=None):
     found = {subject: (verdict, text) for verdict, subject, text in rep.findings.items}
     assert len(found) == len(rep.findings.items), 'two verdicts with one subject'
     return found
+
+
+def test_model_file_report_counts_a_record_without_observations():
+    observed = {'model_sha256': 'a' * 64, 'head': 'pbe'}
+    rep = SimpleNamespace(findings=ic.Findings(),
+                          settings=SimpleNamespace(mlip=SimpleNamespace(dispersion=None)),
+                          records={'pes_scf/one': SimpleNamespace(observed=observed),
+                                   'pes_scf/two': SimpleNamespace(observed=None)})
+    ic.check_model_files(rep)
+    assert len(rep.findings.items) == 2
+    assert all(verdict == 'not observed' and '1 of 2' in detail
+               for verdict, _, detail in rep.findings.items)
 
 
 def sdir(run_dir):

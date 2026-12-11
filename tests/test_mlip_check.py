@@ -17,6 +17,9 @@ from test_mlip_workflow import SYSTEM, matched_run, use_mlip  # noqa: F401
 from triboworkflow.core.structures import extxyz_text, read_structure
 from triboworkflow.workflows.interface.pes import RelaxedPesStep, StaticPesStep
 
+MODEL_SHA256 = 'a' * 64
+D3_SHA256 = 'b' * 64
+
 
 def dump(path, values):
     path.write_text(json.dumps(values), encoding='utf-8')
@@ -86,6 +89,37 @@ def test_prepare_uses_identical_inputs_and_one_variable_per_case(prepared_run, t
 
 
 @pytest.fixture
+def prepared_d3_run(prepared_run, tmp_path):
+    run = tmp_path / 'run'
+    shutil.copytree(prepared_run, run)
+    config = run / 'config.toml'
+    config.write_text(config.read_text(encoding='utf-8') +
+                      '\n[mlip.dispersion]\nparameters = "/models/tables.pt"\n', encoding='utf-8')
+    return run
+
+
+def test_prepare_adds_d3_to_the_same_single_points_only(prepared_d3_run, tmp_path):
+    out = tmp_path / 'check'
+    assert check.main(['prepare', str(prepared_d3_run), str(out),
+                       '--oom-repeat', '2', '--oom-copies', '2']) == 0
+    plan = read(out / 'mlip_check.json')
+    assert plan['mlip']['dispersion'] == '/models/tables.pt'
+    for d3_case, plain_case, max_active in (
+            ('d3_batch', 'sp_batch', None), ('d3_sequence', 'sp_sequence', 1)):
+        batch = read(out / d3_case / 'batch.json')
+        plain = read(out / plain_case / 'batch.json')
+        assert batch['max_active'] == plain['max_active'] == max_active
+        assert batch['model'] == plain['model']
+        assert batch['dispersion']['parameters'] == '/models/tables.pt'
+        assert plan['cases'][d3_case] == plan['cases'][plain_case]
+        for name in plan['cases'][d3_case]:
+            assert (out / d3_case / name / 'structure_in.extxyz').read_bytes() == (
+                out / plain_case / name / 'structure_in.extxyz').read_bytes()
+    for case in ('sp_batch', 'sp_sequence', 'relax_batch', 'relax_sequence', 'oom'):
+        assert read(out / case / 'batch.json')['dispersion'] is None
+
+
+@pytest.fixture
 def observed_check(prepared_check):
     out, plan = prepared_check
     for case, names in plan['cases'].items():
@@ -98,7 +132,8 @@ def observed_check(prepared_check):
             versions = dict(python='3.12.13', ase='3.26.0', torch='2.5.0')
             versions['mace-torch'] = plan['mlip']['version']
             observed = {'versions': versions, 'device': 'cuda:0 synthetic',
-                        'model_path': plan['mlip']['path']}
+                        'model_path': plan['mlip']['path'], 'model_sha256': MODEL_SHA256,
+                        'heads': ['pbe'], 'head': 'pbe'}
             if case != 'sp_ase':
                 versions.update({'torch-sim-atomistic': '0.7.0', 'atombatch': '0.2.3'})
                 observed['dtype'] = 'torch.float64'
@@ -121,6 +156,86 @@ def observed_check(prepared_check):
 
 def first_result(out, plan, case):
     return out / case / plan['cases'][case][0] / 'result.json'
+
+
+@pytest.fixture
+def observed_d3_check(observed_check):
+    out, plan = observed_check
+    plan['mlip']['dispersion'] = '/models/tables.pt'
+    for plain, corrected in [('sp_batch', 'd3_batch'), ('sp_sequence', 'd3_sequence')]:
+        shutil.copytree(out / plain, out / corrected)
+        plan['cases'][corrected] = list(plan['cases'][plain])
+        for index, name in enumerate(plan['cases'][corrected]):
+            path = out / corrected / name / 'result.json'
+            result = read(path)
+            result['energy'] -= 0.2 + 0.01 * index
+            result['observed']['dispersion_sha256'] = D3_SHA256
+            dump(path, result)
+    dump(out / 'mlip_check.json', plan)
+    return out, plan
+
+
+@pytest.mark.parametrize(('quantity', 'limit'), [('energy', 1e-4), ('forces', 1e-4),
+                                                  ('stress', 1e-6)])
+def test_d3_batch_sequence_tolerances(observed_d3_check, quantity, limit):
+    out, plan = observed_d3_check
+    path = first_result(out, plan, 'd3_sequence')
+    original = read(path)
+    for factor, expected in [(0.5, 'ok'), (2.0, 'PROBLEM')]:
+        result = copy.deepcopy(original)
+        if quantity == 'energy':
+            result[quantity] += factor * limit
+        else:
+            result[quantity][0][0] += factor * limit
+        dump(path, result)
+        rep = check.make_report(out)
+        assert [verdict for verdict, subject, _ in rep.findings.items
+                if subject == 'd3 batch/sequence'] == [expected]
+        assert check.outcome(rep.findings)[0] == ('PASS' if expected == 'ok' else 'FAIL')
+
+
+@pytest.mark.parametrize(('case', 'key', 'value', 'subject'), [
+    ('sp_ase', 'model_sha256', 'c' * 64, 'environment'),
+    ('sp_ase', 'head', 'r2scan', 'environment'),
+    ('d3_sequence', 'dispersion_sha256', 'c' * 64, 'environment'),
+    ('d3_batch', 'dispersion_sha256', None, 'd3'),
+    ('sp_batch', 'dispersion_sha256', D3_SHA256, 'd3'),
+    ('d3_batch', 'energy', 0.01, 'd3'),
+    ('d3_batch', 'energy', float('nan'), 'd3'),
+])
+def test_d3_report_detects_inconsistent_results(observed_d3_check, case, key, value, subject):
+    out, plan = observed_d3_check
+    path = first_result(out, plan, case)
+    result = read(path)
+    if key == 'energy':
+        result[key] = value
+    elif value is None:
+        del result['observed'][key]
+    else:
+        result['observed'][key] = value
+    dump(path, result)
+    rep = check.make_report(out)
+    assert any(v == 'PROBLEM' and s == subject for v, s, _ in rep.findings.items)
+    assert check.outcome(rep.findings)[0] == 'FAIL'
+
+
+def test_report_requires_the_d3_cases_to_have_run(observed_d3_check):
+    out, plan = observed_d3_check
+    for case in ('d3_batch', 'd3_sequence'):
+        (out / case / 'wall.txt').unlink()
+        for name in plan['cases'][case]:
+            (out / case / name / 'result.json').unlink()
+    assert check.outcome(check.make_report(out).findings)[1] == 2
+
+
+def test_report_rejects_an_observed_head_different_from_the_requested_head(observed_check):
+    out, plan = observed_check
+    plan['mlip']['kwargs']['head'] = 'r2scan'
+    dump(out / 'mlip_check.json', plan)
+    rep = check.make_report(out)
+    assert any(v == 'PROBLEM' and s == 'environment' and 'head' in detail
+               for v, s, detail in rep.findings.items)
+    assert check.outcome(rep.findings)[1] == 1
 
 
 def test_report_reads_the_evidence_without_changing_it(observed_check, capsys):
@@ -393,6 +508,16 @@ def optional_diagnostic(observed_check, prepared_run, qe_source, tmp_path):
                       forces=[[400.0, -400.0, 2.0]] * len(structure))
         dump(folder / 'result.json', result)
     return out, case, system, names
+
+
+def test_f1_uses_the_configured_dispersion_on_qe_geometries(prepared_d3_run, qe_source, tmp_path):
+    qe, _, _ = qe_source
+    out = tmp_path / 'diagnostic'
+    assert check.main(['prepare', str(prepared_d3_run), str(out), '--qe-run', str(qe),
+                       '--oom-repeat', '1', '--oom-copies', '1']) == 0
+    diagnostic = read(out / 'qe_geometries' / 'batch.json')
+    d3 = read(out / 'd3_batch' / 'batch.json')
+    assert diagnostic['dispersion'] == d3['dispersion']
 
 
 def test_f1_copies_final_structures_and_compares_only_free_components(optional_diagnostic, capsys):

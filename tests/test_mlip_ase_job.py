@@ -81,7 +81,9 @@ def test_job_of_refuses_another_calculation():
 
 
 def test_the_job_written_is_the_one_the_executor_reads(tmp_path):
-    job = ase_job.job_of('relax', MlipParams(type='DP', path='/models/dp.pb', fmax=0.02,
+    model_path = tmp_path / 'dp.pb'
+    model_path.write_bytes(b'DeepMD test checkpoint')
+    job = ase_job.job_of('relax', MlipParams(type='DP', path=str(model_path), fmax=0.02,
                                              maxsteps=300), max_seconds=120)
     path = ase_job.write_job(tmp_path, job)
     assert path == tmp_path / ase_job.JOB_FILE
@@ -92,7 +94,7 @@ def test_the_job_written_is_the_one_the_executor_reads(tmp_path):
     assert ase_run.main([str(path)]) == 0
     result = ase_job.read_result(tmp_path)
     assert result['ok'] and result['geometry'] == 'converged'
-    assert result['observed']['model_path'] == '/models/dp.pb'
+    assert result['observed']['model_path'] == str(model_path)
     assert result['observed']['versions']['deepmd-kit'] is None
 
 

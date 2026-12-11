@@ -223,6 +223,23 @@ def test_submission_uses_the_mlip_engine_and_resources_from_toml(run, fake_slurm
         assert value.resources == {'max_active': 6, 'max_atoms': 800}
 
 
+def test_worker_launch_uses_d3_from_the_prepared_record(run, monkeypatch):
+    use_mlip(run)
+    config = run / 'config.toml'
+    config.write_text(config.read_text(encoding='utf-8') +
+                      '\n[mlip.dispersion]\nparameters = "/models/tables.pt"\n', encoding='utf-8')
+    launches = executor(monkeypatch)
+    calc_id = StaticPesStep().prepare(run, SYSTEM)[0]
+    dispersion = record(run, calc_id).energy_model['dispersion']
+    manifest = group(run, 'pes_scf', initial_launches([calc_id]))
+    assert worker(manifest).run() == [(SYSTEM, calc_id, 'ran')]
+    assert len(launches) == 1
+    _, payload, _ = launches[0]
+    assert payload['dispersion'] == dispersion
+    assert payload['dispersion']['parameters'] == '/models/tables.pt'
+    assert record(run, calc_id).is_complete
+
+
 def test_mlip_chain_and_report(run, monkeypatch):
     from hpc.interface_check import make_report
 

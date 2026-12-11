@@ -74,9 +74,13 @@ def slab(if_pos=None, rattle=0.08, seed=1, interface_region=True):
 
 
 def write_job(directory, structure, calculation='relax', model=None, fmax=0.01, maxsteps=200,
-              max_seconds=None, package='ase', model_path='/models/test.model'):
+              max_seconds=None, package='ase', model_path=None):
     """Write ``structure_in.extxyz`` and ``job.json`` of a calculation; return the job path."""
     directory.mkdir(parents=True, exist_ok=True)
+    if model_path is None:
+        checkpoint = directory / 'emt.model'
+        checkpoint.write_bytes(b'EMT test checkpoint')
+        model_path = str(checkpoint)
     (directory / ase_run.STRUCTURE_FILE).write_text(extxyz_text(structure))
     job = {'calculation': calculation, 'model': model or EMT_CALL, 'package': package,
            'model_path': model_path, 'fmax': fmax, 'maxsteps': maxsteps,

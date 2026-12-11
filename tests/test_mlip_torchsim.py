@@ -3,6 +3,7 @@
 
 """Check the batch contract with atombatch, ASE EMT and simulated model failures."""
 
+import hashlib
 import json
 import subprocess
 import sys
@@ -17,9 +18,10 @@ from ase.io import read
 from ase.units import GPa
 
 from mlip_ase_helpers import FAKE_DEVICE, run, slab
-from triboworkflow.core.settings.schema import MlipParams
+from triboworkflow.core.settings.schema import MlipDispersion, MlipParams
+from triboworkflow.core.store import fingerprint
 from triboworkflow.core.structures import extxyz_text, read_structure
-from triboworkflow.engines.mlip import ase_job, ase_run, torchsim_job
+from triboworkflow.engines.mlip import ase_job, ase_run, torchsim_engine, torchsim_job
 
 
 MODEL_PATH = '/models/omat.model'
@@ -38,6 +40,14 @@ def runner():
 
 def model(**kwargs):
     return MlipParams('MACE', MODEL_PATH, {'default_dtype': 'float64'}, **kwargs)
+
+
+@pytest.fixture
+def checkpoint(tmp_path, monkeypatch):
+    path = tmp_path / 'omat.model'
+    path.write_bytes(b'MACE test checkpoint')
+    monkeypatch.setattr(sys.modules[__name__], 'MODEL_PATH', str(path))
+    return path
 
 
 def make_job(directory, structure, calculation='scf', max_seconds=None, **settings):
@@ -63,6 +73,7 @@ def test_job_and_batch_files_keep_one_model_for_multiple_calculations(tmp_path, 
                                'kwargs': {'model': MODEL_PATH, 'dtype': 'float64',
                                           'device': 'cuda', 'compute_forces': True,
                                           'compute_stress': True}},
+                     'model_path': MODEL_PATH, 'dispersion': None,
                      'max_active': 2, 'max_atoms': 24,
                      'jobs': [str(path.absolute()) for path in jobs]}
     assert json.loads(jobs[1].read_text()) == {
@@ -77,6 +88,96 @@ def test_job_and_batch_files_keep_one_model_for_multiple_calculations(tmp_path, 
 def test_job_refuses_unsupported_calculation(bad_calculation):
     with pytest.raises(ValueError, match='only scf and relax'):
         torchsim_job.job_of(bad_calculation, model())
+
+
+def test_d3_is_part_of_the_batch_and_the_energy_fingerprint(tmp_path):
+    parameters = str(tmp_path / 'tables.pt')
+    plain = model(version='0.3.17')
+    corrected = model(version='0.3.17', dispersion=MlipDispersion(parameters))
+    old_model = {'backend': 'torchsim', 'type': 'MACE', 'path': MODEL_PATH,
+                 'kwargs': {'default_dtype': 'float64'}, 'version': '0.3.17'}
+    base = torchsim_engine.energy_model(SimpleNamespace(mlip=plain))
+    with_d3 = torchsim_engine.energy_model(SimpleNamespace(mlip=corrected))
+    dispersion = with_d3.pop('dispersion')
+    assert base == with_d3 == old_model
+    with_d3['dispersion'] = dispersion
+    assert dispersion['factory'] == 'torch_sim.models.dispersion:D3DispersionModel'
+    assert dispersion['parameters'] == parameters
+    assert dispersion['kwargs'] == {'s6': 1.0, 'a1': 0.4289, 's8': 0.7875, 'a2': 4.4407,
+                                    'cutoff': pytest.approx(50.271835035785)}
+    assert torchsim_job.batch_of(corrected, [])['dispersion'] == dispersion
+    job = torchsim_job.job_of('scf', plain)
+    structure = extxyz_text(slab())
+    assert fingerprint(torchsim_engine.fingerprint_data('pes_scf', job, structure, base)) == (
+        fingerprint(torchsim_engine.fingerprint_data('pes_scf', job, structure, old_model)))
+    assert fingerprint(torchsim_engine.fingerprint_data('pes_scf', job, structure, base)) != (
+        fingerprint(torchsim_engine.fingerprint_data('pes_scf', job, structure, with_d3)))
+
+
+@pytest.mark.parametrize(('heads', 'requested', 'chosen'), [
+    (['single'], None, 'single'),
+    (['pbe', 'r2scan'], 'pbe', 'pbe'),
+    (['pbe', 'r2scan'], None, None),
+    (['pbe', 'r2scan'], 'unknown', None),
+])
+def test_torchsim_observes_and_validates_the_checkpoint_heads(
+        runner, monkeypatch, checkpoint, heads, requested, chosen):
+    mlip = model()
+    if requested is not None:
+        mlip.kwargs['head'] = requested
+    batch = torchsim_job.batch_of(mlip, [])
+    fake = SimpleNamespace(model=SimpleNamespace(heads=heads), dtype='torch.float64')
+    monkeypatch.setattr(runner, 'load_model', lambda call: fake)
+    if chosen is None:
+        with pytest.raises(ValueError, match='pbe, r2scan'):
+            runner.prepare_model(batch)
+    else:
+        loaded, observed = runner.prepare_model(batch)
+        assert loaded is fake
+        assert observed['head'] == chosen and observed['heads'] == heads
+        assert observed['model_sha256'] == hashlib.sha256(checkpoint.read_bytes()).hexdigest()
+
+
+def test_torchsim_sums_d3_with_the_mace_device_and_precision(
+        tmp_path, runner, monkeypatch, checkpoint):
+    path = tmp_path / 'tables.pt'
+    path.write_bytes(b'D3 test tables')
+    mlip = model(dispersion=MlipDispersion(str(path)))
+    batch = torchsim_job.batch_of(mlip, [])
+    fake = SimpleNamespace(model=SimpleNamespace(heads=['pbe']), device=object(), dtype=object())
+    tables = {'rcov': object(), 'r4r2': object(), 'c6ab': object(), 'cn_ref': object()}
+    d3 = object()
+
+    def read_tables(filename, *, map_location, weights_only):
+        assert (filename, map_location, weights_only) == (str(path), 'cpu', True)
+
+        def place(value, device):
+            assert device is fake.device
+            return value
+
+        return {key: SimpleNamespace(to=lambda device, value=value: place(value, device))
+                for key, value in tables.items()}
+
+    def make_d3(*, d3_params, device, dtype, **kwargs):
+        assert d3_params == tables
+        assert device is fake.device and dtype is fake.dtype
+        assert kwargs['cutoff'] == pytest.approx(50.271835035785)
+        return d3
+
+    monkeypatch.setitem(sys.modules, 'torch', SimpleNamespace(load=read_tables))
+    monkeypatch.setitem(sys.modules, 'nvalchemiops.torch.interactions.dispersion',
+                        SimpleNamespace(D3Parameters=dict))
+    monkeypatch.setitem(sys.modules, 'torch_sim.models.interface',
+                        SimpleNamespace(SumModel=lambda *models: models))
+    monkeypatch.setitem(sys.modules, 'torch_sim.models.dispersion',
+                        SimpleNamespace(D3DispersionModel=make_d3))
+    monkeypatch.setattr(runner, 'load_model', lambda call: fake)
+    combined, observed = runner.prepare_model(batch)
+    assert combined == (fake, d3)
+    assert observed['head'] == 'pbe'
+    assert observed['dispersion_path'] == str(path)
+    assert observed['dispersion_sha256'] == hashlib.sha256(path.read_bytes()).hexdigest()
+    assert observed['model_sha256'] == hashlib.sha256(checkpoint.read_bytes()).hexdigest()
 
 
 def emt_backend():
@@ -160,8 +261,9 @@ def test_constrained_relaxations_match_separate_ase_jobs(tmp_path, runner, monke
         assert last.site_properties['if_pos'] == MOVE_MASK
 
 
+@pytest.mark.usefixtures('checkpoint')
 def test_model_load_failure_replaces_stale_results_and_reports_every_job(tmp_path, runner,
-                                                                     monkeypatch):
+                                                                       monkeypatch):
     paths = [make_job(tmp_path / name, slab()) for name in ('one', 'two')]
     batch = make_batch(tmp_path, paths)
     for path in paths:
@@ -180,7 +282,7 @@ def test_model_load_failure_replaces_stale_results_and_reports_every_job(tmp_pat
 
 @pytest.mark.parametrize('write_fails', [False, True])
 def test_main_keeps_a_healthy_job_when_another_task_fails(tmp_path, runner, monkeypatch,
-                                                         write_fails):
+                                                         checkpoint, write_fails):
     valid = make_job(tmp_path / 'valid', slab())
     invalid = make_job(tmp_path / 'invalid', slab())
     (invalid.parent / ase_run.STRUCTURE_FILE).unlink()
@@ -207,6 +309,10 @@ def test_main_keeps_a_healthy_job_when_another_task_fails(tmp_path, runner, monk
     assert runner.main([str(batch)]) == int(write_fails)
     assert len(load_calls) == 1
     assert ase_job.ase_status(valid.parent).process == 'ended'
+    observed = ase_job.read_result(valid.parent)['observed']
+    assert observed['model_sha256'] == hashlib.sha256(checkpoint.read_bytes()).hexdigest()
+    assert observed['head'] == 'Default' and observed['heads'] == ['Default']
+    assert {'nvalchemi-toolkit-ops', 'warp-lang'} <= observed['versions'].keys()
     invalid_status = ase_job.ase_status(invalid.parent)
     if write_fails:
         assert invalid_status.stop_reason == 'truncated'
@@ -260,6 +366,7 @@ def test_queued_relaxations_share_the_batch_clock(tmp_path, runner):
         assert (path.parent / ase_run.LAST_STRUCTURE_FILE).is_file()
 
 
+@pytest.mark.usefixtures('checkpoint')
 def test_isolated_process_preserves_completed_results_and_last_structure(tmp_path, runner):
     import atombatch
 
