@@ -48,6 +48,16 @@ SCS (Strategic Configuration Sampling)
   Use:       batched workers, job manager, LAMMPS-based MLIP runs; every
              reused piece cites its source file.
 
+nvalchemi-toolkit-ops
+  Source:    https://github.com/NVIDIA/nvalchemi-toolkit-ops
+             (examples/dispersion/utils.py, the same at v0.4.1 and v0.6.0)
+  Copyright: NVIDIA CORPORATION & AFFILIATES
+  Licence:   Apache License 2.0, http://www.apache.org/licenses/LICENSE-2.0
+  Use:       the functions that build the reference tables of DFT-D3 from the
+             Fortran code of the Grimme group, adapted in
+             triboworkflow/engines/mlip/d3_tables.py; the changes are listed in
+             its header.
+
 atomate 1.1.0
   Source:    https://github.com/hackingmaterials/atomate
   Copyright: The Regents of the University of California, through Lawrence

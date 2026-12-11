@@ -29,6 +29,11 @@ With TorchSim, MACE is loaded as ``torch_sim.models.mace:MaceModel(model=path, d
 dtype=default_dtype, compute_forces=True, compute_stress=True, **kwargs)``: the same
 ``kwargs`` as with ASE, with ``default_dtype`` (required) given as ``dtype``.
 
+With TorchSim a DFT-D3 dispersion correction can be added to the model
+(``torchsim_dispersion_call``): ``torch_sim.models.dispersion:D3DispersionModel`` with the
+standard values of ``D3_BJ_PBE``, summed to the MACE model by ``SumModel`` of TorchSim. The
+user gives only the file of the reference tables of D3.
+
 Nothing here looks at the model file: it lives on the cluster and the settings are also read
 where it does not exist. The caller chooses and carries the model; the loader fails if the
 file is wrong. ``kwargs`` are passed as written and never completed with defaults, so that
@@ -60,6 +65,15 @@ BACKENDS = ('ase', 'lammps', 'torchsim')
 # stress, which the executor of batches always reads. ``dtype`` is set too, from
 # ``default_dtype``.
 TORCHSIM_FIXED_KWARGS = {'device': 'cuda', 'compute_forces': True, 'compute_stress': True}
+
+# DFT-D3 of TorchSim: Becke-Johnson damping and two-body terms only (the only form of
+# D3DispersionModel), with the parameters of PBE of simple-dftd3 (assets/parameters.toml:
+# s6, a1, s8 and a2 in bohr; Grimme, Ehrlich, Goerigk, J. Comput. Chem. 32, 1456 (2011)) and a
+# cutoff of 95 bohr, the default of TorchSim, given in angstrom as TorchSim wants it.
+BOHR_TO_ANGSTROM = 0.529177210903
+D3_FACTORY = 'torch_sim.models.dispersion:D3DispersionModel'
+D3_BJ_PBE = {'s6': 1.0, 'a1': 0.4289, 's8': 0.7875, 'a2': 4.4407,
+             'cutoff': 95 * BOHR_TO_ANGSTROM}
 
 
 class ModelError(ValueError):
@@ -311,3 +325,22 @@ def torchsim_model_call(type_name, path, kwargs):
                    'dtype': kwargs['default_dtype']}
     call_kwargs.update((key, value) for key, value in kwargs.items() if key != 'default_dtype')
     return {'factory': model_type.torchsim_factory, 'args': [], 'kwargs': call_kwargs}
+
+
+def torchsim_dispersion_call(parameters):
+    """Description of the DFT-D3 model that TorchSim adds to an MLIP.
+
+    Parameters
+    ----------
+    parameters : str
+        Absolute path of the file of the reference tables of D3 (``rcov``, ``r4r2``,
+        ``c6ab``, ``cn_ref``) on the machine that runs the calculation.
+
+    Returns
+    -------
+    dict
+        ``{'factory': D3_FACTORY, 'kwargs': D3_BJ_PBE, 'parameters': parameters}``, JSON types
+        only. The executor of batches creates the model with ``kwargs``, the tables of the file
+        and the device and ``dtype`` of the MLIP, and sums the two.
+    """
+    return {'factory': D3_FACTORY, 'kwargs': dict(D3_BJ_PBE), 'parameters': parameters}

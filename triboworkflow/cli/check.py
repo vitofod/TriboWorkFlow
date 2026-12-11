@@ -96,8 +96,10 @@ def engine_summary(settings):
         else {}
     limits = ', '.join(f'{key} {"no limit" if value is None else value}'
                        for key, value in resources.items())
+    dispersion = ('' if mlip.dispersion is None else
+                  f', plus D3(BJ) of PBE, two-body, tables {mlip.dispersion.parameters}')
     return (f'{settings.engine}: {mlip.type} {mlip.path}, version {mlip.version}, kwargs '
-            f'{mlip.kwargs}' + (f'; {limits}' if limits else ''))
+            f'{mlip.kwargs}{dispersion}' + (f'; {limits}' if limits else ''))
 
 
 def command_lines(settings):

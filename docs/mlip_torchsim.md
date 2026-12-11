@@ -99,6 +99,8 @@ The keys of the `job.json` of ASE, without `model`:
 | Key | Value |
 |---|---|
 | `model` | the call that creates the TorchSim model, `{"factory": "module:class", "args": [], "kwargs": {...}}` |
+| `model_path` | the file of the model, whose SHA-256 the executor records |
+| `dispersion` | the DFT-D3 added to the model, `{"factory": "torch_sim.models.dispersion:D3DispersionModel", "kwargs": {"s6": ..., "a1": ..., "s8": ..., "a2": ..., "cutoff": ...}, "parameters": "<file of the tables>"}`, or `null` (see "D3") |
 | `max_active` | most calculations running at once; `null` for all |
 | `max_atoms` | most atoms in one call of the model at the start; `null` for no bound |
 | `jobs` | the `job.json` of the calculations, as absolute paths |
@@ -109,7 +111,8 @@ calculations share the GPU, not the model.
 ## The model
 
 Only the type `MACE` has a TorchSim model: a model file on the cluster,
-such as MACE-OMAT-0. The registry (`registry.torchsim_model_call`) describes the call:
+any model of MACE, such as the foundation model MACE-OMAT-0 (see
+"Models"). The registry (`registry.torchsim_model_call`) describes the call:
 
 ```text
 torch_sim.models.mace.MaceModel(model=<path>, device=cuda, dtype=<default_dtype>,
@@ -124,31 +127,103 @@ torch_sim.models.mace.MaceModel(model=<path>, device=cuda, dtype=<default_dtype>
 - `kwargs` cannot set the path (`model`), `device`, `dtype`,
   `compute_forces` or `compute_stress`. The executor always reads the
   forces and the stress.
-- `head` reaches the model only if `kwargs` has it.
+- `head` reaches the model only if `kwargs` has it. After loading the
+  model, the executor reads its heads (`heads` of the MACE model, or
+  `Default` for a model without them) and fails, before any
+  calculation, if the model has more than one head and `head` is not
+  written, or if `head` is not one of them. Otherwise TorchSim would
+  take the head called `default` or the first, with a warning only.
 - Options that change the kernels, such as `enable_cueq`, are off
   unless `kwargs` turns them on.
 
-`MACE_MP` (the foundation models by name) and `DP` are not available
-with TorchSim. `MaceModel` of TorchSim is the class `MaceTorchSimModel`
-of `mace-torch`.
+`MACE_MP` (the foundation models by name, downloaded when first used)
+and `DP` are not available with TorchSim: the nodes of a cluster often
+cannot reach the internet, and the file used must be the one written.
+`MaceModel` of TorchSim is the class `MaceTorchSimModel` of
+`mace-torch`.
 
 **Energy model.** A calculation with TorchSim is a different engine
 from one with the ASE calculator of the same model: they evaluate the
 model with different code (neighbor lists, precision). Their energies
 must not be combined.
 
+### Models
+
+Any model file of MACE is written in `[mlip].path`; changing the model
+is changing the file (and `head`, for a model with several heads). The
+energy model holds the path, so the results of two models are never
+combined. Each model adopted is checked on the GPU like MACE-OMAT-0
+(`tests/hpc/mlip_check.py`, [hpc_check.md](hpc_check.md)).
+
+The foundation models of MACE for materials and surfaces, from the
+README and the release notes of `mace-torch` (0.3.15-0.3.17), not from
+their model cards. The files are in the releases of
+[ACEsuit/mace-foundations](https://github.com/ACEsuit/mace-foundations):
+
+| Model | Training data, theory | Licence | File | D3 of the workflow |
+|---|---|---|---|---|
+| MACE-MP-0a | MPTrj, PBE+U | MIT | `mace_mp_0/…` (small, medium, large) | yes |
+| MACE-MP-0b3 | MPTrj, PBE+U | MIT | `mace_mp_0b3/mace-mp-0b3-medium.model` | yes |
+| MACE-MPA-0 | MPTrj + sAlex, PBE+U | MIT | `mace_mpa_0/mace-mpa-0-medium.model` | yes |
+| MACE-OMAT-0 | OMAT, PBE+U | ASL | `mace_omat_0/mace-omat-0-medium.model` (also small) | yes |
+| MACE-MATPES-PBE-0 | MATPES, PBE without U | ASL | `mace_matpes_0/MACE-matpes-pbe-omat-ft.model` | yes |
+| MACE-MATPES-r2SCAN-0 | MATPES, r2SCAN | ASL | `mace_matpes_0/MACE-matpes-r2scan-omat-ft.model` | no: other parameters |
+| MACE-MH-1 | OMAT-24 pre-training, one head per theory | ASL | `mace_mh_1/mace-mh-1.model` | per head, below |
+| MACE-OFF23, MACE-OMOL-0 | molecules, ωB97M with a dispersion | ASL | `mace_off23/…`, `mace_omol_0/…` | no: dispersion counted twice |
+
+- **Heads of MACE-MH-1**, from the release notes of `mace-torch` 0.3.15:
+  `omat_pbe` (PBE/PBE+U), `oc20_usemppbe` (PBE), `matpes_r2scan`
+  (r2SCAN), `omol` (ωB97M-VV10), `spice_wB97M` (ωB97M-D3(BJ)),
+  `rgd1_b3lyp` (B3LYP). D3 of the workflow suits `omat_pbe` and
+  `oc20_usemppbe` only. The heads of a file are written in `observed.heads`
+  of each calculation: check them on a first calculation.
+- **Licences.** ASL (Academic Software License) is for non-commercial
+  academic use; MIT is free. The workflow does not ship any model.
+- The theory of the data decides D3: a model trained with a dispersion
+  already has it; a model of another functional needs the parameters of
+  that functional, which this workflow does not set.
+
+### D3
+
+`[mlip.dispersion]` ([configuration.md](configuration.md)) adds DFT-D3 to
+the model: D3(BJ), two-body terms only, the parameters of PBE and a
+cutoff of 95 bohr, the standard values set by the workflow
+(`registry.D3_BJ_PBE`). The executor creates the D3 model of TorchSim
+(`torch_sim.models.dispersion.D3DispersionModel`) on the device and with
+the `dtype` of the MLIP, with the reference tables of the file, and sums
+the two with `SumModel` of TorchSim: every call of the model gives the
+energies, forces and stresses of MACE plus those of D3. The optimizers
+and the constraints are those of ASE, as without D3.
+
+- The kernel of D3 is the one of nvalchemi-toolkit-ops (NVIDIA, on
+  Warp), installed with TorchSim. It computes in single precision,
+  whatever `default_dtype`; its results are converted to the `dtype` of
+  the model.
+- The reference tables are not shipped by TorchSim nor by its kernel.
+  `triboworkflow/engines/mlip/d3_tables.py` makes them once from the
+  Fortran code of DFT-D3 of the Grimme group ([configuration.md](configuration.md),
+  "`[mlip.dispersion]`").
+- D3 enters the energy model: results with and without it are never
+  combined.
+
 ## What the executor does
 
 1. It deletes the `result.json` of every calculation of the batch, so
    that a `result.json` always belongs to the last execution.
-2. It checks that `torch` sees a CUDA device (`ase_run.check_cuda`), and
-   then loads the model, once.
+2. It checks that `torch` sees a CUDA device (`ase_run.check_cuda`),
+   computes the SHA-256 of the model file and of the file of the tables
+   of D3, loads the model, once, checks its head and, with D3, sums it
+   to the D3 model.
 3. It runs every calculation as above. Each calculation writes its own
    `result.json`, in the format of [mlip_ase.md](mlip_ase.md). In
    `observed` it records:
    - `versions`: python, ase, the package of the model and torch, as for
-     ASE, plus `torch-sim-atomistic` and `atombatch`;
-   - `dtype` of the model, e.g. `torch.float64`.
+     ASE, plus `torch-sim-atomistic`, `atombatch`,
+     `nvalchemi-toolkit-ops` and `warp-lang`;
+   - `dtype` of the model, e.g. `torch.float64`;
+   - `heads` of the model and `head` used;
+   - `model_sha256`, and with D3 `dispersion_path` (as resolved) and
+     `dispersion_sha256`.
 4. At the end it prints the calls of the model, with how many
    structures and atoms they had.
 
@@ -160,7 +235,7 @@ the process. The time is checked between two steps, as with ASE.
 | What happens | Result |
 |---|---|
 | an error in one calculation (e.g. a value that is not finite) | its `result.json` has `ok` false; the others go on |
-| CUDA missing, or the model cannot be loaded | every `result.json` of the batch has `ok` false with the error |
+| CUDA missing, a file missing, the model or D3 cannot be loaded, or the head is missing or wrong | every `result.json` of the batch has `ok` false with the error |
 | the GPU runs out of memory on a call | the call is split (below); no calculation fails |
 | another error of the model on a call, or one structure alone too large for the GPU | every calculation of that call has `ok` false with the error |
 | the process is killed (walltime, `scancel`) | no `result.json`; `structure_last.extxyz` of each calculation that started |
@@ -264,6 +339,15 @@ These are the versions it was written for:
 | `torch-sim-atomistic` | 0.7.0 |
 | `atombatch` | 0.2.3 |
 | `ase` | 3.26.0, as the workflow |
+| `nvalchemi-toolkit-ops` | installed with `torch-sim-atomistic` (`[torch]`, ≥ 0.4.0): the kernel of D3 |
+| `warp-lang` | installed with `nvalchemi-toolkit-ops` |
+
+`torch-sim-atomistic` 0.7.0 asks for `nvalchemi-toolkit-ops[torch]>=0.4.0`
+without an upper bound. Its extra `[torch]` asks for `torch>=2.8.0` at
+0.4.1 and `torch>=2.10.0` at 0.6.0, so pip, left free, may replace the
+`torch` with CUDA of the cluster. Install `torch` first and give
+`nvalchemi-toolkit-ops` a version that accepts it. Its version and that of
+`warp-lang` are recorded in `observed`.
 
 These modules have not yet been run with them on a GPU.
 
@@ -279,3 +363,11 @@ These modules have not yet been run with them on a GPU.
   and sequential results on a GPU, and a run of the workflow with a real
   model (the tests use an executor with the EMT potential of ASE). They
   need a GPU.
+- D3 has not been run. Not checked: its energies against another
+  implementation of D3 (no public test of TorchSim or of its kernel
+  compares them with the code of Grimme), that the array `r2r4` of the
+  Fortran code is what the kernel reads as `r4r2`, that the kernel runs
+  out of memory with the error of `torch` that halves the calls, and the
+  heads of a model compiled with `compile_mode`.
+- D3 with another damping, the three-body term, or the parameters of
+  another functional are not available.

@@ -24,12 +24,14 @@ from the last structure it reached (``start_structure_text``), with the constrai
 ``structure_in.extxyz``, which never changes.
 
 Energy model (``energy_model``): ``backend`` (``'torchsim'``), and ``type``, ``path``,
-``kwargs`` and ``version`` of ``[mlip]`` as written; ``kwargs`` holds ``default_dtype``. The
-file of the model is not digested. The executor observes the version of the package of the
-model, written in ``observed`` with as many components as the version expected
-(``observed_version``) and compared; the other values it observes (path of the model as
-resolved, device, ``dtype``, versions of ``torch``, ``torch-sim-atomistic``, ``atombatch``) are
-kept and never compared.
+``kwargs`` and ``version`` of ``[mlip]`` as written; ``kwargs`` holds ``default_dtype``; and,
+with ``[mlip.dispersion]``, the DFT-D3 added to the model. The files of the model and of the
+tables of D3 are not digested here: they are on the machine that runs the calculations. The
+executor observes the version of the package of the model, written in ``observed`` with as
+many components as the version expected (``observed_version``) and compared; the other values
+it observes (path of the model as resolved, SHA-256 of the files of the model and of the
+tables, heads, device, ``dtype``, versions of ``torch``, ``torch-sim-atomistic``, ``atombatch``,
+``nvalchemi-toolkit-ops``, ``warp-lang``) are kept and never compared.
 
 Fingerprint (``fingerprint_data``): engine and program, ``calc_type``, ``calculation``, the
 structure as the executor reads it (cell, elements, cartesian positions, ``move_mask``), ``fmax``,
@@ -62,6 +64,7 @@ from triboworkflow.engines.qe.results import Parsed, observed_version
 
 from .ase_job import ase_status, parse_result
 from .ase_run import LAST_STRUCTURE_FILE, LOG_FILE, STRUCTURE_FILE
+from .registry import torchsim_dispersion_call
 from .torchsim_job import BATCH_EXECUTOR_PATH, BATCH_FILE, JOB_FILE, job_of
 
 ENGINE, PROGRAM = 'mlip-torchsim', 'torchsim_run.py'
@@ -92,11 +95,18 @@ def energy_model(settings):
     Returns
     -------
     dict
-        ``backend``, and ``type``, ``path``, ``kwargs`` and ``version`` of ``[mlip]``.
+        ``backend``, and ``type``, ``path``, ``kwargs`` and ``version`` of ``[mlip]``; with
+        ``[mlip.dispersion]``, also ``dispersion``: the DFT-D3 as the executor creates it
+        (``registry.torchsim_dispersion_call``: model, parameters, cutoff, file of the
+        tables). Without it the key is absent, so the energy model of a run without D3 is
+        unchanged.
     """
     mlip = settings.mlip
-    return {'backend': BACKEND, 'type': mlip.type, 'path': mlip.path,
-            'kwargs': copy.deepcopy(mlip.kwargs), 'version': mlip.version}
+    model = {'backend': BACKEND, 'type': mlip.type, 'path': mlip.path,
+             'kwargs': copy.deepcopy(mlip.kwargs), 'version': mlip.version}
+    if mlip.dispersion is not None:
+        model['dispersion'] = torchsim_dispersion_call(mlip.dispersion.parameters)
+    return model
 
 
 def _structure_data(structure_text):

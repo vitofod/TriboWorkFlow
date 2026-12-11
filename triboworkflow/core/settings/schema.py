@@ -631,6 +631,33 @@ class QEParams:
 
 
 @dataclass
+class MlipDispersion:
+    """``[mlip.dispersion]``: a DFT-D3 dispersion correction added to the MLIP.
+
+    Only with the engine ``mlip-torchsim``: D3 with Becke-Johnson damping, two-body terms
+    only, the parameters of PBE and a cutoff of 95 bohr, the standard values of
+    ``triboworkflow.engines.mlip.registry.D3_BJ_PBE``, set by the workflow. The table gives
+    the file of the reference tables of D3, which is not looked at, like the model file. The
+    whole correction enters the energy model.
+
+    Attributes
+    ----------
+    parameters : str
+        Absolute path of the file of the reference tables of D3 on the machine that runs the
+        calculations (made once with ``triboworkflow/engines/mlip/d3_tables.py``).
+    """
+
+    parameters: str
+
+    def check(self, path):
+        """Validate the table; errors name ``path``."""
+        if not isinstance(self.parameters, str) or not self.parameters.startswith('/'):
+            raise SettingsError(f'{path}.parameters', 'give the absolute path of the file of the '
+                                'tables of D3 on the machine that runs the calculations, starting '
+                                f'with "/"; got {self.parameters!r}')
+
+
+@dataclass
 class MlipParams:
     """``[mlip]``: the MLIP model of the calculations that use one.
 
@@ -659,6 +686,8 @@ class MlipParams:
         Largest force on an atom, in eV/angstrom, below which a relaxation stops.
     maxsteps : int
         Largest number of steps of a relaxation.
+    dispersion : MlipDispersion or None
+        DFT-D3 added to the model with TorchSim; None for none. It enters the energy model.
     """
 
     type: str
@@ -667,6 +696,7 @@ class MlipParams:
     version: str | None = None
     fmax: float = MLIP_FMAX
     maxsteps: int = MLIP_MAXSTEPS
+    dispersion: MlipDispersion | None = None
 
     def check(self, path):
         """Validate the table; errors name ``path``."""

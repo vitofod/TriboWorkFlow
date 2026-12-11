@@ -289,6 +289,14 @@ nothing in the runs. Options:
 | `--sp-step`, `--relax-step` | `pes_scf`, `pes` | the steps the single points and the relaxations come from |
 | `--qe-run RUN` | none | adds the case `qe_geometries`: single points of the MLIP on the geometries relaxed by pw.x in `RUN` |
 
+**With D3.** For a run with `[mlip.dispersion]`, the cases of the
+protocol run the model without D3: the ASE calculator, the reference, has
+none. `prepare` adds two cases, `d3_batch` and `d3_sequence`: the single
+points of `sp_batch` with the model plus D3, every calculation at once and
+one at a time. D3 is checked against the same model without it, not
+against another implementation of D3. The diagnostic `qe_geometries` runs
+the model of the run, D3 included, and its notes say so (`MLIP + D3`).
+
 With `--qe-run`, `prepare` refuses a run of pw.x whose initial interface is
 not the one of the run with the MLIP: the same cell, the same atoms in the
 same order and slabs, the same positions within 1e-4 Å. It takes the final
@@ -321,12 +329,14 @@ $MC report <copy of the folder>
 | Topic | `ok` when |
 |---|---|
 | `<case>` | every calculation wrote a `result.json` that says it ended well |
-| `environment` | the versions of the environment, one device of CUDA, `torch.float64` with TorchSim and `default_dtype = "float64"` for ASE (else `PROBLEM`: the tolerances hold in double precision), one file of the model |
+| `environment` | the versions of the environment (those of `nvalchemi-toolkit-ops` and `warp-lang` are shown, not pinned), one device of CUDA, `torch.float64` with TorchSim and `default_dtype = "float64"` for ASE (else `PROBLEM`: the tolerances hold in double precision), one file of the model; one SHA-256 of the model file in every calculation, and of the file of the tables of D3 in those with D3 (two are a `PROBLEM`); one head, the same with ASE and TorchSim, and the one written in `kwargs` of `[mlip]` when one is written (another is a `PROBLEM`) |
 | `gpu` | the GPU was used (utilization above zero); a `note` if the job sees more than one |
 | `sp TorchSim/ASE`, `sp batch/sequence` | energy within 1e-6 eV, forces within 1e-5 eV/Å, stress within 1e-6 eV/Å³; `not observed` when a stress is missing on one side |
 | `times` | always: the times of the batches against one at a time, and the calls of the model |
 | `relax` | same state and fallback, energy within 1e-4 eV and positions within 1e-3 Å in a batch and one at a time; no fixed component moved; `FIRE2` ran in the fallback copy (else `not observed`) |
 | `oom` | at least one call halved for the memory (else `not observed`: more `--oom-copies`), and the copies of one structure with one energy |
+| `d3 batch/sequence` (with D3) | energy within 1e-4 eV, forces within 1e-4 eV/Å, stress within 1e-6 eV/Å³: the kernel of D3 computes in single precision |
+| `d3` (with D3) | every single point of `d3_batch` observed the tables of D3 and none of `sp_batch` did; the contribution of D3 (`d3_batch` minus `sp_batch`) is finite and negative on every structure. The line gives its range, its spread over the structures (how much D3 changes the relative energies of the PES) and the largest change of a force |
 | `qe geometries` | a `note` for each geometry of pw.x, never `ok` nor `PROBLEM`: see below |
 
 The steps of a relaxation can differ between a batch and one at a time: the
@@ -351,8 +361,9 @@ else the note says why not. It is a diagnostic: the comparison with pw.x is
 judged on the energies (below).
 
 The run itself is read by `interface_check.py report` ([run_report.md](run_report.md)),
-which also names the device of the calculations and reads the logs of the
-batches.
+which also names the device of the calculations, reads the logs of the
+batches and checks that every calculation of the run used one model file,
+one file of the tables of D3 and one head (`model files`).
 
 **Against pw.x.** Two runs of one interface, with the same slabs and the same
 `[interface]` parameters, one with `engine = "qe"` and one with

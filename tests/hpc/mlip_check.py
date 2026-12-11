@@ -30,6 +30,11 @@ the Python of the environment of the MLIP. Nothing of ``RUN`` is changed.
 ``oom``
     Copies of the first structure of ``pes_scf``, repeated in the plane, in one batch without
     ``max_atoms``: more atoms than the GPU holds, so that the executor halves the calls.
+``d3_batch``, ``d3_sequence`` (only for a run with ``[mlip.dispersion]``)
+    The single points of ``sp_batch`` with the model plus DFT-D3, every calculation at once and
+    one at a time. The cases above run the model without D3, which ASE has not: D3 is checked
+    against the same model without it, not against another implementation of D3. The
+    diagnostic ``qe_geometries`` runs the model of the run, D3 included.
 ``qe_geometries`` (only with ``--qe-run QE_RUN``)
     A diagnostic: single points of the MLIP, in one batch, on the geometries that pw.x relaxed
     in ``QE_RUN``, a run of the same interface: the calculations of ``pes`` and the interfaces
@@ -44,10 +49,14 @@ the output of the executors in ``run.log``, and samples the GPU with ``nvidia-sm
 
 ``report`` reads ``OUT`` and gives a verdict per topic, as ``qe_check.py report`` does:
 ``ok``, ``note``, ``not observed`` or ``PROBLEM``. Topics: the environment (versions, device,
-precision, one model file), the GPU, the single points of TorchSim against ASE and in a batch
-against one at a time (``TOLERANCES``), the times, the relaxations in a batch against one at a
-time (state, fallback, energy, positions, constraints), the batch beyond the memory of the GPU
-and, as notes, the forces of the MLIP on the geometries of pw.x. The last line is ``PASS``
+precision, one model file with one SHA-256, one head, one file of the tables of D3), the GPU,
+the single points of TorchSim against ASE and in a batch against one at a time
+(``TOLERANCES``), the times, the relaxations in a batch against one at a time (state,
+fallback, energy, positions, constraints), the batch beyond the memory of the GPU, D3 (in a
+batch against one at a time, within the tolerances of its kernel in single precision; its
+contribution, the single points with D3 minus those without, finite and negative on every
+structure, with its spread over the structures reported) and, as notes, the forces of the MLIP
+on the geometries of pw.x. The last line is ``PASS``
 (exit status 0), ``INCOMPLETE`` when a topic of the check was not observed (2) or ``FAIL``
 with a ``PROBLEM`` (1); the diagnostic does not decide it.
 
@@ -66,6 +75,7 @@ incomplete (exit status 2). The protocol is in ``docs/hpc_check.md``.
 
 import argparse
 import csv
+import dataclasses
 import datetime
 import json
 import math
@@ -100,6 +110,8 @@ GPU_FILE = 'gpu_usage.csv'
 SP_CASES = ('sp_ase', 'sp_batch', 'sp_sequence')
 RELAX_CASES = ('relax_batch', 'relax_sequence')
 CASES = (*SP_CASES, *RELAX_CASES, 'oom')
+# The single points with D3, prepared for a run with [mlip.dispersion].
+D3_CASES = ('d3_batch', 'd3_sequence')
 FALLBACK_SUFFIX = '__fallback'
 # The diagnostic on the geometries relaxed by pw.x: its folder and the reference of each one.
 QE_CASE = 'qe_geometries'
@@ -112,9 +124,12 @@ QE_STEPS = (('pes', None), ('adhesion', ('interface_min', 'interface_max')))
 # eV/angstrom^3, positions in angstrom). Single points: the same model on the same structure
 # differs only by the rounding of the GPU. Relaxations: the rounding can change the path of the
 # optimizer, so the number of steps is only reported.
+# Single points with D3: its kernel computes in single precision (relative rounding near 1e-7
+# of an energy of D3 of some eV), so a batch and one calculation at a time agree less closely.
 TOLERANCES = {'sp_energy': 1e-6, 'sp_forces': 1e-5, 'sp_stress': 1e-6,
               'relax_energy': 1e-4, 'relax_positions': 1e-3,
-              'fixed_positions': 1e-6}
+              'fixed_positions': 1e-6,
+              'd3_energy': 1e-4, 'd3_forces': 1e-4, 'd3_stress': 1e-6}
 # Tolerances of the comparison with pw.x: relative differences, but the position of the
 # minimum of the PPES, in angstrom. The sites of the minimum and of the maximum must be the
 # same.
@@ -131,6 +146,8 @@ SAME_GEOMETRY = 1e-6
 # Versions of the environment of the MLIP the engine was written for: '==' exact, '>=' at least.
 PINNED = {'python': '>=3.12', 'ase': '==3.26.0', 'mace-torch': '>=0.3.16',
           'torch-sim-atomistic': '==0.7.0', 'atombatch': '==0.2.3'}
+# Versions recorded and shown, not pinned: the kernels of D3, installed with TorchSim.
+UNPINNED = ('nvalchemi-toolkit-ops', 'warp-lang')
 # The check is in double precision: TorchSim (observed) and the ASE calculator (its kwargs).
 EXPECTED_DTYPE = 'torch.float64'
 EXPECTED_ASE_DTYPE = 'float64'
@@ -326,7 +343,10 @@ def prepare(args):
     if settings.interface.engine != ENGINE:
         raise RunError(f'{run_dir}: [interface] engine = {settings.interface.engine!r}: the '
                        f'check needs a run with {ENGINE!r}')
-    mlip = settings.mlip
+    # The cases of the protocol run the model without D3, which the ASE reference has not; the
+    # cases of D3 and the diagnostic on the geometries of pw.x run the model of the run, D3
+    # included.
+    mlip = dataclasses.replace(settings.mlip, dispersion=None)
     sdir = system_dir(run_dir, system_name(settings))
     single = run_calculations(sdir, args.sp_step, 'scf')
     relax = run_calculations(sdir, args.relax_step, 'relax')
@@ -351,8 +371,13 @@ def prepare(args):
     names['relax_batch'] = write_case(out, 'relax_batch', copies(relax) + [fallback], mlip)
     names['relax_sequence'] = write_case(out, 'relax_sequence', copies(relax) + [fallback],
                                          mlip, max_active=1)
+    dispersion = settings.mlip.dispersion
+    if dispersion is not None:
+        names['d3_batch'] = write_case(out, 'd3_batch', copies(single), settings.mlip)
+        names['d3_sequence'] = write_case(out, 'd3_sequence', copies(single), settings.mlip,
+                                          max_active=1)
     if args.qe_run:
-        names[QE_CASE] = write_case(out, QE_CASE, qe_calcs, mlip)
+        names[QE_CASE] = write_case(out, QE_CASE, qe_calcs, settings.mlip)
         for name, reference in qe_references.items():
             (out / QE_CASE / name / QE_REFERENCE).write_text(json.dumps(reference) + '\n',
                                                              encoding='utf-8')
@@ -368,7 +393,8 @@ def prepare(args):
             'run': str(run_dir), 'system': system_name(settings),
             'qe_run': str(Path(args.qe_run).resolve()) if args.qe_run else None,
             'mlip': {'type': mlip.type, 'path': mlip.path, 'kwargs': mlip.kwargs,
-                     'version': mlip.version, 'fmax': mlip.fmax, 'maxsteps': mlip.maxsteps},
+                     'version': mlip.version, 'fmax': mlip.fmax, 'maxsteps': mlip.maxsteps,
+                     'dispersion': None if dispersion is None else dispersion.parameters},
             'sp_step': args.sp_step, 'relax_step': args.relax_step, 'copies': args.copies,
             'fallback': {'name': fallback[0], 'maxsteps': args.fallback_maxsteps},
             'oom': {'source': single[0][0], 'repeat': args.oom_repeat,
@@ -469,11 +495,13 @@ def check_environment(rep):
         else:
             rep.findings.add('PROBLEM', 'environment', f'{package} {", ".join(found)}, '
                              f'expected {rule}')
-    torch = sorted({o['versions'].get('torch') for o in observed} - {None})
+    versions = {package: sorted({o['versions'].get(package) for o in observed} - {None})
+                for package in ('torch', *UNPINNED)}
     devices = sorted({o['device'] for o in observed})
     verdict = 'ok' if all(d.startswith('cuda') for d in devices) else 'PROBLEM'
-    rep.findings.add(verdict, 'environment', f'torch {", ".join(torch)}; device '
-                     f'{"; ".join(devices)}')
+    rep.findings.add(verdict, 'environment', '; '.join(
+        f'{package} {", ".join(found) or "not observed"}' for package, found in versions.items())
+        + f'; device {"; ".join(devices)}')
     dtypes = sorted({o['dtype'] for o in observed if 'dtype' in o})
     ase_dtype = (rep.plan['mlip']['kwargs'] or {}).get('default_dtype')
     text = (f'dtype of TorchSim {", ".join(dtypes) or "not observed"} (expected '
@@ -487,6 +515,31 @@ def check_environment(rep):
     paths = sorted({o['model_path'] for o in observed})
     rep.findings.add('ok' if len(paths) == 1 else 'PROBLEM', 'environment',
                      f'model file {"; ".join(paths)}')
+    # One file for every calculation, ASE and TorchSim: the SHA-256 the executors observed.
+    files = [('model_sha256', 'SHA-256 of the model file', observed)]
+    if rep.plan['mlip'].get('dispersion') is not None:
+        d3 = [result['observed'] for case in D3_CASES for result in rep.good(case).values()]
+        files.append(('dispersion_sha256', 'SHA-256 of the tables of D3', d3))
+    for key, what, found in files:
+        values = sorted({o.get(key) for o in found} - {None})
+        missing = sum(1 for o in found if o.get(key) is None)
+        verdict = 'PROBLEM' if len(values) > 1 else 'not observed' if missing or not found \
+            else 'ok'
+        rep.findings.add(verdict, 'environment', f'{what}: {", ".join(values) or "none"} '
+                         f'({len(found) - missing} of {len(found)} calculations)')
+    # The head is never chosen for the user: the executors check it, ASE and TorchSim must have
+    # used the same one, and it is the one written in kwargs when one is written.
+    requested = (rep.plan['mlip']['kwargs'] or {}).get('head')
+    used = sorted({o['head'] for o in observed if o.get('head') is not None})
+    heads = sorted({json.dumps(o['heads']) for o in observed if o.get('heads') is not None})
+    missing = sum(1 for o in observed if o.get('head') is None)
+    text = (f'head {", ".join(used) or "none"} of the heads {", ".join(heads) or "none"} '
+            f'({len(observed) - missing} of {len(observed)} calculations); head written in '
+            f'[mlip] kwargs: {requested if requested is not None else "none"}')
+    wrong = requested is not None and used not in ([], [requested])
+    verdict = 'PROBLEM' if len(used) > 1 or len(heads) > 1 or wrong \
+        else 'not observed' if missing else 'ok'
+    rep.findings.add(verdict, 'environment', text)
 
 
 def check_gpu(rep):
@@ -517,8 +570,12 @@ def _array(result, key):
     return None if result[key] is None else np.asarray(result[key], dtype=float)
 
 
-def compare_single_points(rep, case, reference, subject):
-    """Energy, forces and stress of the single points of two cases, against the tolerances."""
+def compare_single_points(rep, case, reference, subject, tolerance='sp_'):
+    """Energy, forces and stress of the single points of two cases, against the tolerances.
+
+    ``tolerance`` is the prefix of the keys of ``TOLERANCES``: ``'sp_'``, or ``'d3_'`` for
+    the single points with D3.
+    """
     first, second = rep.good(case), rep.good(reference)
     names = sorted(set(first) & set(second))
     if not names:
@@ -537,12 +594,12 @@ def compare_single_points(rep, case, reference, subject):
         for key, value in differences.items():
             if key not in worst or value > worst[key][0]:
                 worst[key] = (float(value), name)
-    text = '; '.join(f'max |d{key}| {value:.2e} (tol {TOLERANCES["sp_" + key]:.0e}, {name})'
+    text = '; '.join(f'max |d{key}| {value:.2e} (tol {TOLERANCES[tolerance + key]:.0e}, {name})'
                      for key, (value, name) in worst.items())
     if without_stress:
         text += (f'; stress not compared for {len(without_stress)} of {len(names)} (missing in '
                  f'{case} or {reference}: {", ".join(without_stress[:3])})')
-    within = all(value <= TOLERANCES['sp_' + key] for key, (value, _) in worst.items())
+    within = all(value <= TOLERANCES[tolerance + key] for key, (value, _) in worst.items())
     # A stress not compared is not a stress within the tolerance.
     verdict = 'PROBLEM' if not within else 'not observed' if without_stress else 'ok'
     rep.findings.add(verdict, subject, f'{len(names)} single points: {text}')
@@ -660,6 +717,42 @@ def check_memory(rep):
                          f'{spread:.2e} eV (tol {TOLERANCES["sp_energy"]:.0e})')
 
 
+def check_dispersion(rep):
+    """D3: in a batch against one at a time, and its contribution to the single points.
+
+    The contribution of D3 to a structure is its single point with D3 (``d3_batch``) minus the
+    one without (``sp_batch``), the same model in the same batch otherwise. D3 attracts: the
+    contribution is finite and negative on every structure. Its spread over the structures is
+    how much D3 changes the relative energies of the PES; it is reported, with no tolerance.
+    """
+    if 'd3_batch' not in rep.plan['cases']:
+        return
+    compare_single_points(rep, 'd3_batch', 'd3_sequence', 'd3 batch/sequence', tolerance='d3_')
+    with_d3, without = rep.good('d3_batch'), rep.good('sp_batch')
+    names = sorted(set(with_d3) & set(without))
+    if not names:
+        rep.findings.add('not observed', 'd3', 'no single point ended well in both d3_batch and '
+                         'sp_batch')
+        return
+    applied = [name for name in names if 'dispersion_sha256' in with_d3[name]['observed']
+               and 'dispersion_sha256' not in without[name]['observed']]
+    if len(applied) < len(names):
+        rep.findings.add('PROBLEM', 'd3', f'D3 observed in {len(applied)} of {len(names)} '
+                         'single points of d3_batch, or also in sp_batch')
+    energy = np.array([with_d3[name]['energy'] - without[name]['energy'] for name in names])
+    forces = max(float(np.abs(_array(with_d3[name], 'forces') - _array(without[name], 'forces'))
+                       .max()) for name in names)
+    bad = [name for name, value in zip(names, energy) if not (math.isfinite(value) and value < 0)]
+    text = (f'{len(names)} single points: contribution of D3 from {energy.min():.4f} to '
+            f'{energy.max():.4f} eV (spread {energy.max() - energy.min():.4f} eV over the '
+            f'structures); max |dF| {forces:.4f} eV/angstrom')
+    if bad:
+        rep.findings.add('PROBLEM', 'd3', f'{text}; not finite or not negative: '
+                         f'{", ".join(bad[:5])}')
+    else:
+        rep.findings.add('ok', 'd3', text)
+
+
 def check_qe_geometries(rep):
     """Diagnostic: the forces of the MLIP on the geometries relaxed by pw.x, as notes.
 
@@ -696,8 +789,9 @@ def check_qe_geometries(rep):
             continue
         axes = 'z only' if not free[:, :2].any() else 'x, y, z'
         mlip = np.asarray(result['forces'])[free]
+        model = 'MLIP + D3' if 'dispersion_sha256' in result['observed'] else 'MLIP'
         text = (f'{name} ({reference["geometry"]} in pw.x), {free.sum()} free components '
-                f'({axes}): MLIP max |F| {np.abs(mlip).max():.4f} eV/angstrom')
+                f'({axes}): {model} max |F| {np.abs(mlip).max():.4f} eV/angstrom')
         if reference['forces'] is None:
             text += f'; no difference with pw.x: {reference["forces_note"]}'
         else:
@@ -738,6 +832,7 @@ def make_report(out):
                                  ('times', check_times, ()),
                                  ('relax', check_relaxations, ()),
                                  ('oom', check_memory, ()),
+                                 ('d3', check_dispersion, ()),
                                  (QE_SUBJECT, check_qe_geometries, ())):
         try:
             check(rep, *args)
@@ -751,8 +846,10 @@ def make_report(out):
 def report(args):
     """Command ``report``: what the files of a check tell, with verdicts. Read only."""
     rep = make_report(args.out)
+    dispersion = rep.plan['mlip'].get('dispersion')
     print(f'Check {rep.out}: run {rep.plan["run"]}, system {rep.plan["system"]}, model '
-          f'{rep.plan["mlip"]["type"]} {rep.plan["mlip"]["path"]}')
+          f'{rep.plan["mlip"]["type"]} {rep.plan["mlip"]["path"]}'
+          + (f', D3 tables {dispersion}' if dispersion else ''))
     print('\nVerdicts:')
     width = max((len(subject) for _, subject, _ in rep.findings.items), default=0)
     for verdict, subject, text in rep.findings.items:

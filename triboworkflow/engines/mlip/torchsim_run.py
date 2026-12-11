@@ -30,7 +30,10 @@ Files:
 
 ``model`` : the call that creates the TorchSim model, ``{'factory': 'module:class', 'args':
 [...], 'kwargs': {...}}`` (``registry.torchsim_model_call``); ``device`` and ``dtype`` are
-strings, turned into the objects of ``torch`` here. ``max_active`` : most calculations running
+strings, turned into the objects of ``torch`` here. ``model_path`` : the file of the model.
+``dispersion`` : the DFT-D3 added to the model, ``{'factory': 'module:class', 'kwargs': {...},
+'parameters': <file of the tables>}`` (``registry.torchsim_dispersion_call``), or null.
+``max_active`` : most calculations running
 at once, null for all. ``max_atoms`` : most atoms in one call of the model at the start, null
 for no bound. ``jobs`` : paths of the ``job.json`` of the calculations, absolute or relative to
 the directory of ``batch.json``.
@@ -38,12 +41,28 @@ the directory of ``batch.json``.
 ``max_seconds`` of each job counts from the start of this process, the loading of the model
 included, as in ``ase_run.py``; ``elapsed`` of each result too.
 
+Before the calculations start, once for the batch:
+
+- the SHA-256 of the file of the model, and of the file of the tables of D3, are computed;
+- the head of the model is checked as in ``ase_run.check_head``: with more than one head,
+  ``head`` must be written in the ``kwargs`` of the model and be one of its heads. TorchSim
+  would otherwise take the head called ``default`` or, without one, the first head, with a
+  warning only;
+- with ``dispersion``, the D3 model is created on the device and with the ``dtype`` of the
+  MLIP, with the tables of the file, and summed to it (``SumModel`` of TorchSim): the energy,
+  the forces and the stress of every call are the sums of the two. The kernel of D3 computes
+  in single precision whatever the ``dtype``.
+
+``observed`` of each result adds, to that of ``ase_run.py``: the versions of
+``BATCH_PACKAGES``, ``dtype`` of the model, ``heads`` of the model and ``head`` used,
+``model_sha256`` and, with D3, ``dispersion_path`` (as resolved) and ``dispersion_sha256``.
+
 Failures:
 
 - an error of one calculation (e.g. a value that is not finite) goes in its ``result.json``,
   ``{'ok': false, 'error': ...}``, and the others go on;
-- an error before the calculations start (CUDA, the loading of the model) goes in the
-  ``result.json`` of every calculation of the batch;
+- an error before the calculations start (CUDA, the files, the loading of the model or of
+  D3, the head) goes in the ``result.json`` of every calculation of the batch;
 - an error of the model on a call fails every calculation of that call, with the error in
   their ``result.json``. When the GPU runs out of memory the call is split instead
   (``HalvingBackend``);
@@ -62,12 +81,17 @@ installed dependency of the MLIP environment, never copied here: ``Scheduler``,
 ``SimState`` of TorchSim and splits the outputs back per structure. atombatch assigns an error
 of the model to every request of the call (``Scheduler._serve``); ``HalvingBackend`` keeps
 that error to the cases where splitting does not help.
+
+The D3 model of TorchSim (``torch_sim.models.dispersion.D3DispersionModel``) runs the DFT-D3
+kernel of nvalchemi-toolkit-ops (NVIDIA, Apache-2.0), which does not ship the reference
+tables of D3: they come from a file made once by ``d3_tables.py``.
 """
 
 import functools
 import importlib
 import importlib.util
 import json
+import os
 import sys
 import time
 import traceback
@@ -85,8 +109,11 @@ MODEL_NAME = 'model'
 # in separate calls.
 PROPERTIES = ('energy', 'forces', 'stress')
 
-# Distributions whose versions are recorded, besides those of ase_run.
-BATCH_PACKAGES = ('torch-sim-atomistic', 'atombatch')
+# Distributions whose versions are recorded, besides those of ase_run: TorchSim, atombatch, and
+# the kernels of D3 (nvalchemi-toolkit-ops, on NVIDIA Warp), installed with TorchSim.
+BATCH_PACKAGES = ('torch-sim-atomistic', 'atombatch', 'nvalchemi-toolkit-ops', 'warp-lang')
+# Tensors of the file of the reference tables of D3 (d3_tables.py).
+D3_TABLES = ('rcov', 'r4r2', 'c6ab', 'cn_ref')
 
 
 def load_ase_run():
@@ -125,6 +152,80 @@ def load_model(call):
     kwargs['device'] = torch.device(kwargs['device'])
     kwargs['dtype'] = getattr(torch, kwargs['dtype'])
     return factory(*call['args'], **kwargs)
+
+
+def model_heads(model):
+    """Heads of a TorchSim model of MACE, as ``MaceTorchSimModel`` reads them.
+
+    ``['Default']`` for a model without heads.
+    """
+    return list(getattr(getattr(model, 'model', None), 'heads', ['Default']))
+
+
+def add_dispersion(model, dispersion):
+    """The model plus a DFT-D3 correction, on the same device and with the same ``dtype``.
+
+    Parameters
+    ----------
+    model : torch_sim.models.interface.ModelInterface
+        The MLIP.
+    dispersion : dict
+        ``{'factory': 'module:class', 'kwargs': {...}, 'parameters': <file>}``
+        (``registry.torchsim_dispersion_call``); the file holds the tensors ``D3_TABLES``.
+
+    Returns
+    -------
+    torch_sim.models.interface.SumModel
+        Energies, forces and stresses of ``model`` and of D3 summed.
+    """
+    import torch
+    from nvalchemiops.torch.interactions.dispersion import D3Parameters
+    from torch_sim.models.interface import SumModel
+
+    module_name, class_name = dispersion['factory'].split(':')
+    factory = getattr(importlib.import_module(module_name), class_name)
+    tables = torch.load(dispersion['parameters'], map_location='cpu', weights_only=True)
+    d3_params = D3Parameters(**{name: tables[name].to(model.device) for name in D3_TABLES})
+    # SumModel requires the same device and dtype in every model: those of the MLIP, as they are.
+    d3 = factory(**dispersion['kwargs'], d3_params=d3_params, device=model.device,
+                 dtype=model.dtype)
+    return SumModel(model, d3)
+
+
+def prepare_model(batch):
+    """The model of a batch, ready for the calculations, and what was observed of it.
+
+    Parameters
+    ----------
+    batch : dict
+        The content of ``batch.json``.
+
+    Returns
+    -------
+    model : torch_sim.models.interface.ModelInterface
+        The MLIP, summed to D3 when ``batch['dispersion']`` is given.
+    observed : dict
+        ``dtype``, ``heads``, ``head``, ``model_sha256`` and, with D3, ``dispersion_path`` and
+        ``dispersion_sha256``.
+
+    Raises
+    ------
+    Exception
+        Whatever the reading of the files, the loading of the models or the check of the head
+        (``ase_run.check_head``) raises.
+    """
+    observed = {'model_sha256': ase_run.file_sha256(batch['model_path'])}
+    dispersion = batch.get('dispersion')
+    if dispersion is not None:
+        observed['dispersion_path'] = os.path.realpath(dispersion['parameters'])
+        observed['dispersion_sha256'] = ase_run.file_sha256(dispersion['parameters'])
+    model = load_model(batch['model'])
+    heads = model_heads(model)
+    observed.update(dtype=str(model.dtype), heads=[str(name) for name in heads],
+                    head=ase_run.check_head(heads, batch['model']['kwargs'].get('head')))
+    if dispersion is not None:
+        model = add_dispersion(model, dispersion)
+    return model, observed
 
 
 def is_out_of_memory(error):
@@ -196,7 +297,8 @@ def run_task(context, job_path, started, device, observed):
     device : dict
         What ``ase_run.check_cuda`` returned.
     observed : dict
-        ``versions`` added to those of ``ase_run``, and ``dtype`` of the model.
+        ``versions`` added to those of ``ase_run``; the other keys (those of
+        ``prepare_model``) added to its ``observed``.
 
     Returns
     -------
@@ -208,7 +310,8 @@ def run_task(context, job_path, started, device, observed):
         result = ase_run.run_job(job_path, calculator=context.calculator(properties=PROPERTIES),
                                  started=started, device=device)
         result['observed']['versions'].update(observed['versions'])
-        result['observed']['dtype'] = observed['dtype']
+        result['observed'].update((key, value) for key, value in observed.items()
+                                  if key != 'versions')
     except Exception as error:  # the error is the result: the workflow reads result.json
         print(f'{job_path}:', file=sys.stderr)
         traceback.print_exc()
@@ -263,7 +366,7 @@ def main(argv=None):
         path.unlink(missing_ok=True)
     try:
         device = ase_run.check_cuda()
-        model = load_model(batch['model'])
+        model, observed = prepare_model(batch)
     except Exception as error:  # every calculation of the batch gets the error
         traceback.print_exc()
         failed = {'ok': False, 'error': f'{type(error).__name__}: {error}'}
@@ -271,8 +374,7 @@ def main(argv=None):
             ase_run.write_result(path, failed)
         print(f'failed: the {len(result_paths)} calculations of {batch_path}')
         return 0
-    versions = {name: ase_run.version_of(name) for name in BATCH_PACKAGES}
-    observed = {'versions': versions, 'dtype': str(model.dtype)}
+    observed['versions'] = {name: ase_run.version_of(name) for name in BATCH_PACKAGES}
     backend = HalvingBackend(TorchSimBackend(model), max_atoms=batch['max_atoms'])
     scheduler, results = run_batch(job_paths, backend, batch['max_active'], started, device,
                                    observed)

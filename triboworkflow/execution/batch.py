@@ -278,8 +278,12 @@ def run_batch(worker):
     launch_dir = job_dir(worker.run_dir, manifest.name) / \
         f'batch_{worker.job_id or "local"}_{os.getpid()}'
     launch_dir.mkdir(parents=True)
-    # The executor takes the model as the energy model gives it: type, path and kwargs.
-    mlip = SimpleNamespace(type=model['type'], path=model['path'], kwargs=model['kwargs'])
+    # The executor takes the model as the energy model gives it: type, path, kwargs and the
+    # tables of D3 (no D3 in the records written before it existed).
+    dispersion = model.get('dispersion')
+    mlip = SimpleNamespace(type=model['type'], path=model['path'], kwargs=model['kwargs'],
+                           dispersion=None if dispersion is None
+                           else SimpleNamespace(parameters=dispersion['parameters']))
     write_batch(launch_dir / BATCH_FILE,
                 batch_of(mlip, [item.path / JOB_FILE for item in batch],
                          manifest.resources.get('max_active'), manifest.resources.get('max_atoms')))

@@ -103,7 +103,7 @@ true and:
 | `fallback` | why `FIRE2` ran, `max_steps` or `line_search_failed`; `null` if it did not |
 | `energy`, `forces`, `stress`, `positions` | of the last structure, in the units of ASE: eV, eV/Å (no constraints applied), eV/Å³ with the sign of ASE (`null` if the calculator has no stress), Å |
 | `symbols`, `cell` | of the atoms, so that the workflow can check them against its input |
-| `observed` | `versions` (python, ase, the package of the model, torch), `device` (index and name of the GPU) and `model_path`, as found |
+| `observed` | `versions` (python, ase, the package of the model, torch), `device` (index and name of the GPU) and `model_path`, as found; `model_sha256`, the SHA-256 of the model file; for a calculator with heads (MACE), `heads` of the model and `head` used: with more than one head, `head` must be written in `kwargs` and be one of them, or the execution fails ([configuration.md](configuration.md)) |
 | `elapsed` | seconds |
 
 The exit code is 0 when `result.json` was written with `ok` true and 1

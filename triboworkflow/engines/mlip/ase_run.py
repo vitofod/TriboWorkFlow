@@ -51,8 +51,18 @@ structure of the previous one, with the constraints of ``structure_in.extxyz``.
   eV/Å³ with the sign of ASE, null if the calculator has none), ``positions`` (Å), all of the
   last structure; ``symbols`` and ``cell`` (Å) of the atoms, for the workflow to check them
   against its input;
-- ``observed``: versions of the libraries, device and path of the model, as found;
+- ``observed``: versions of the libraries, device, path of the model as resolved and the
+  SHA-256 of its file (``model_sha256``); for a calculator with heads (MACE), the heads of
+  the model (``heads``) and the one used (``head``);
 - ``elapsed``: seconds.
+
+Heads: a model with more than one head (e.g. MACE-MH-1) gives the energies of a different
+level of theory with each, so the head is never chosen for the user. With more than one head,
+``head`` must be written in ``kwargs`` and be one of the heads of the model; otherwise the
+execution fails, with the heads in the error. A model with one head needs no ``head``. The
+check reads ``available_heads`` of the calculator, or of the MACE calculator inside a sum of
+calculators (``calculator_heads``), and compares the value written, not the one the
+calculator kept: MACE replaces an unknown head with its last one, with a warning only.
 
 The relaxation keeps the cell fixed. It converges when the largest force on an atom, with the
 constraints applied (the forces the optimizer sees), is below ``fmax``; the forces recorded are
@@ -75,6 +85,7 @@ optimizer are recorded, where the log of Xsorb reports those of ``FIRE2`` only (
 The time is checked between steps and CUDA before the model is loaded (A109, DEV-56).
 """
 
+import hashlib
 import importlib
 import importlib.metadata
 import json
@@ -139,6 +150,71 @@ def load_calculator(call):
     module_name, function_name = call['factory'].split(':')
     factory = getattr(importlib.import_module(module_name), function_name)
     return factory(*call['args'], **call['kwargs'])
+
+
+def check_head(heads, head):
+    """The head of a model that the calculations use, never chosen for the user.
+
+    Parameters
+    ----------
+    heads : sequence of str
+        Heads of the model, as the library lists them.
+    head : str or None
+        ``head`` as written in ``kwargs``; None if it is not written.
+
+    Returns
+    -------
+    str
+        ``head``, or the only head of a model with one.
+
+    Raises
+    ------
+    ValueError
+        If the model has more than one head and ``head`` is not written, or ``head`` is not a
+        head of the model.
+    """
+    heads = [str(name) for name in heads]
+    if head is None:
+        if len(heads) > 1:
+            raise ValueError(f'the model has {len(heads)} heads ({", ".join(heads)}): write the '
+                             'one to use as head in the kwargs of [mlip]')
+        return heads[0]
+    if head not in heads:
+        raise ValueError(f'head {head!r} is not a head of the model; its heads: '
+                         f'{", ".join(heads)}')
+    return head
+
+
+def calculator_heads(calculator):
+    """Heads of the model of an ASE calculator, or None for a calculator without heads.
+
+    A MACE calculator lists them in ``available_heads``. A sum of calculators (``SumCalculator``
+    of ASE, e.g. MACE plus D3 from ``mace_mp(dispersion=True)``) has no heads of its own: those
+    of the one calculator it holds with heads are taken.
+
+    Raises
+    ------
+    ValueError
+        If a sum holds more than one calculator with heads.
+    """
+    heads = getattr(calculator, 'available_heads', None)
+    if heads is not None:
+        return heads
+    inner = [getattr(calc, 'available_heads', None)
+             for calc in getattr(getattr(calculator, 'mixer', None), 'calcs', ())]
+    inner = [heads for heads in inner if heads is not None]
+    if len(inner) > 1:
+        raise ValueError(f'the calculator sums {len(inner)} models with heads: one only')
+    return inner[0] if inner else None
+
+
+def file_sha256(path):
+    """SHA-256 of a file, as hexadecimal digits."""
+    digest = hashlib.sha256()
+    with open(path, 'rb') as file:
+        for chunk in iter(lambda: file.read(1 << 20), b''):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def save_last_structure(atoms, path):
@@ -254,9 +330,10 @@ def run_job(job_path, calculator=None, started=None, device=None):
     job_path : str or pathlib.Path
         The ``job.json``; the other files are in its directory.
     calculator : ase.calculators.calculator.Calculator, optional
-        Calculator of the atoms. By default the one that ``job['model']`` describes; the
-        executor of batches (``torchsim_run.py``) gives its own, and its jobs have no
-        ``model``.
+        Calculator of the atoms. By default the one that ``job['model']`` describes, with its
+        head checked (``check_head``) and the SHA-256 of the model file in ``observed``; the
+        executor of batches (``torchsim_run.py``) gives its own, checks the head and the file
+        itself, once for the batch, and its jobs have no ``model``.
     started : float, optional
         ``time.monotonic()`` from which ``max_seconds`` and ``elapsed`` count; by default the
         call of this function. The executor of batches gives the start of its process, so
@@ -273,8 +350,8 @@ def run_job(job_path, calculator=None, started=None, device=None):
     Raises
     ------
     Exception
-        Whatever the reading of the job, the check of CUDA, the loading of the model or the
-        calculation raises.
+        Whatever the reading of the job, the check of CUDA, the reading of the model file, the
+        loading of the model, the check of its head or the calculation raises.
     """
     started = time.monotonic() if started is None else started
     job_path = Path(job_path)
@@ -286,7 +363,15 @@ def run_job(job_path, calculator=None, started=None, device=None):
     deadline = math.inf if job['max_seconds'] is None else started + job['max_seconds']
     device = check_cuda() if device is None else device
     atoms = read(directory / job.get('structure', STRUCTURE_FILE), format='extxyz')
-    atoms.calc = load_calculator(job['model']) if calculator is None else calculator
+    model_observed = {}
+    if calculator is None:
+        model_observed['model_sha256'] = file_sha256(job['model_path'])
+        calculator = load_calculator(job['model'])
+        heads = calculator_heads(calculator)
+        if heads is not None:
+            model_observed['head'] = check_head(heads, job['model']['kwargs'].get('head'))
+            model_observed['heads'] = [str(name) for name in heads]
+    atoms.calc = calculator
     last_structure = directory / LAST_STRUCTURE_FILE
 
     def on_step():
@@ -305,7 +390,7 @@ def run_job(job_path, calculator=None, started=None, device=None):
     versions = {'python': sys.version.split()[0], 'ase': ase.__version__,
                 job['package']: version_of(job['package']), 'torch': device['torch']}
     result['observed'] = {'versions': versions, 'device': device['device'],
-                          'model_path': os.path.realpath(job['model_path'])}
+                          'model_path': os.path.realpath(job['model_path']), **model_observed}
     return result
 
 

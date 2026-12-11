@@ -64,7 +64,10 @@ magnetization and no ``charge``: ``spin`` and ``magnetization`` are ``not observ
 energy of each point of the PES is compared with the one of its ``result.json``, in eV; the
 adhesion has no k-points. ``calculations <step>`` names the device the executor found, and
 ``batches`` reads the logs of the batches (``jobs/*/batch_*/torchsim_run.log``): a call of the
-model halved because the GPU ran out of memory is a ``note``.
+model halved because the GPU ran out of memory is a ``note``. ``model files`` checks that every
+calculation observed the same SHA-256 of the model file, of the file of the tables of D3 (with
+``[mlip.dispersion]``) and the same head: two values are a ``PROBLEM`` (a file replaced during
+the run).
 """
 
 import argparse
@@ -383,6 +386,27 @@ def check_batches(rep):
                          '([execution.engines.mlip-torchsim] max_atoms avoids them)')
     else:
         rep.findings.add('ok', 'batches', f'{text}; no call ran out of GPU memory')
+
+
+def check_model_files(rep):
+    """One model file, one file of the tables of D3 and one head for every calculation of an
+    MLIP run, from the SHA-256 and the head its executor observed."""
+    # Every calculation counts: one without observed values is one not observed.
+    observed = [r.observed or {} for r in rep.records.values()]
+    if not observed:
+        rep.findings.add('not observed', 'model files', 'no calculation')
+        return
+    keys = [('model_sha256', 'model file')]
+    if rep.settings.mlip.dispersion is not None:
+        keys.append(('dispersion_sha256', 'file of the tables of D3'))
+    keys.append(('head', 'head'))
+    for key, what in keys:
+        values = sorted({o.get(key) for o in observed} - {None})
+        missing = sum(1 for o in observed if o.get(key) is None)
+        text = (f'{what}: {", ".join(values) or "none"} in {len(observed) - missing} of '
+                f'{len(observed)} calculations')
+        verdict = 'PROBLEM' if len(values) > 1 else 'not observed' if missing else 'ok'
+        rep.findings.add(verdict, 'model files', text)
 
 
 def check_spin(rep):
@@ -1223,6 +1247,7 @@ def make_report(run_dir, sacct=None):
     _run(rep, 'calculations', check_calculations)
     if rep.settings.engine != 'qe':
         _run(rep, 'batches', check_batches)
+        _run(rep, 'model files', check_model_files)
     _run(rep, 'spin', check_spin)
     _run(rep, 'magnetization', check_magnetization)
     _run(rep, 'slabs', check_slabs)

@@ -12,7 +12,8 @@ the exchange and imports no MLIP library:
   ``job.json`` of ``ase_run.py`` but ``model``: the model is loaded once for the batch;
 - ``batch_of`` and ``write_batch`` make ``batch.json``, with the call that creates the TorchSim
   model (``registry.torchsim_model_call``, which refuses a model without ``default_dtype``),
-  the resources of the batch and the jobs;
+  the DFT-D3 added to it (the ``dispersion`` of the energy model of the calculations, when
+  ``[mlip.dispersion]`` is given), the resources of the batch and the jobs;
 - the states and the results of each calculation are read from its ``result.json``, which has
   the format of ``ase_run.py``, with ``ase_job.ase_status`` and ``ase_job.parse_result``.
 
@@ -36,7 +37,7 @@ from triboworkflow.core.store.atomic import write_text
 
 # The job.json of a calculation of a batch is written as that of ase_run.py.
 from .ase_job import CALCULATIONS, JOB_FILE, write_job
-from .registry import check_model, torchsim_model_call
+from .registry import check_model, torchsim_dispersion_call, torchsim_model_call
 
 BATCH_EXECUTOR_PATH = Path(__file__).with_name('torchsim_run.py')
 BATCH_FILE = 'batch.json'
@@ -85,7 +86,8 @@ def batch_of(mlip, job_paths, max_active=None, max_atoms=None):
     Parameters
     ----------
     mlip : triboworkflow.core.settings.schema.MlipParams
-        The ``[mlip]`` settings: one model for the batch.
+        The ``[mlip]`` settings: one model for the batch. Only ``type``, ``path``, ``kwargs``
+        and ``dispersion`` are read.
     job_paths : iterable of path-like
         The ``job.json`` of the calculations, written as absolute paths.
     max_active : int, optional
@@ -97,15 +99,20 @@ def batch_of(mlip, job_paths, max_active=None, max_atoms=None):
     Returns
     -------
     dict
-        ``model`` (the call that creates the TorchSim model), ``max_active``, ``max_atoms``
-        and ``jobs``.
+        ``model`` (the call that creates the TorchSim model), ``model_path`` (the file of the
+        model, whose SHA-256 the executor records), ``dispersion`` (the DFT-D3 added to the
+        model, ``registry.torchsim_dispersion_call``, or None), ``max_active``,
+        ``max_atoms`` and ``jobs``.
 
     Raises
     ------
     triboworkflow.engines.mlip.registry.ModelError
         As ``registry.torchsim_model_call``.
     """
+    dispersion = (None if mlip.dispersion is None
+                  else torchsim_dispersion_call(mlip.dispersion.parameters))
     return {'model': torchsim_model_call(mlip.type, mlip.path, mlip.kwargs),
+            'model_path': mlip.path, 'dispersion': dispersion,
             'max_active': max_active, 'max_atoms': max_atoms,
             'jobs': [os.fspath(Path(path).absolute()) for path in job_paths]}
 

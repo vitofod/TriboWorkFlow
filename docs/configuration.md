@@ -282,6 +282,7 @@ and `check` lists it among the sections not used.
 | `version` | str | — (R with an MLIP engine) | version of the package that loads the model, `major.minor` (every `major.minor.x`) or `major.minor.patch`; it enters the energy model and is compared with the version the executor finds |
 | `fmax` | float | `0.01` | eV/Å: a relaxation stops when no force on an atom is larger; > 0 |
 | `maxsteps` | int | `500` | largest number of steps of a relaxation; ≥ 1 |
+| `dispersion` | table | none | `[mlip.dispersion]`: DFT-D3 added to the model, see below |
 
 The types of model are in `triboworkflow/engines/mlip/registry.py`:
 
@@ -293,13 +294,26 @@ The types of model are in `triboworkflow/engines/mlip/registry.py`:
 
 ```toml
 [mlip]
-type = "MACE_MP"                   # A universal MACE model (e.g. MACE-OMAT-0).
+type = "MACE"                      # A MACE model file, e.g. the foundation model MACE-OMAT-0.
 path = "/path/to/mace-omat-0-medium.model"
-version = "0.3.14"                 # Version of mace-torch; optional.
-kwargs = { default_dtype = "float64", head = "Omat24" }
+version = "0.3.17"                 # Version of mace-torch; required with an MLIP engine.
+kwargs = { default_dtype = "float64" }
 fmax = 0.01                        # Default, eV/angstrom.
 maxsteps = 500                     # Default.
 ```
+
+A model with several heads, e.g. MACE-MH-1, needs the head written:
+
+```toml
+[mlip]
+type = "MACE"
+path = "/path/to/mace-mh-1.model"
+version = "0.3.17"
+kwargs = { default_dtype = "float64", head = "omat_pbe" }
+```
+
+The foundation models of MACE, their heads and which of them take D3 are in
+[mlip_torchsim.md](mlip_torchsim.md) ("Models").
 
 - **The model file is not looked at**: existence, content and size are not
   checked, and the settings are also read where the file does not exist. The
@@ -315,6 +329,15 @@ maxsteps = 500                     # Default.
 - **`kwargs` is passed as written**, after what the workflow sets, and is
   never completed with defaults. `head` of MACE reaches the loader only if it
   is written in `kwargs`; no head is chosen otherwise.
+- **Heads.** Each head of a model with several heads is trained on another
+  level of theory, so the head is never chosen for the user: with more than
+  one head, `head` must be written in `kwargs` and be one of the heads of the
+  model, or every calculation fails with the heads of the model in its error.
+  The libraries would otherwise take one with a warning only (MACE with ASE
+  replaces an unknown head with its last; TorchSim takes the head called
+  `default` or the first). A model with one head needs no `head`. The check
+  runs where the model is loaded, since the file is there only; the head used
+  and the heads of the model are in `observed` of each calculation.
 - **`default_dtype`** (`"float32"` or `"float64"`) of `MACE` and `MACE_MP`
   changes the energies, so with the `ase` backend it must be written in
   `kwargs`: it is never filled in. A step that chooses the `ase` backend
@@ -327,12 +350,72 @@ maxsteps = 500                     # Default.
   `kwargs`. `default_dtype` is required, and reaches the model as `dtype`.
   `kwargs` cannot contain `model`, `dtype`, `compute_forces` or
   `compute_stress`, which the workflow sets.
+- **The files are recorded.** The executor writes in `observed` of each
+  calculation the SHA-256 of the model file (`model_sha256`) and, with D3, of
+  the file of the tables (`dispersion_sha256`). They are not in the energy
+  model: they are compared afterwards (`interface_check.py report`, topic
+  `model files`), and two values in one run mean that a file changed during
+  the run.
 - **A new type** is added with `register_model_type` of the registry, which
   also makes it valid in this table. The registry only describes the call of
   the ASE loader (`ase_calculator_call`: name of the function, arguments), and
   of the TorchSim model for the types that have one (`torchsim_model_call`), and
   imports no MLIP library (`torch`, `mace`, `deepmd`), which live in a
   separate environment.
+
+### `[mlip.dispersion]`
+
+A DFT-D3 dispersion correction added to the model, with
+`engine = "mlip-torchsim"`: the energy, the forces and the stress of every
+calculation are those of the model plus those of D3, computed by TorchSim on
+the same GPU. The table gives only the file of the reference tables of D3;
+the form and the parameters of D3 are standard and set by the workflow.
+
+| Key | Type | | Notes |
+|---|---|---|---|
+| `parameters` | str | R | absolute path of the file of the reference tables of D3 on the machine that runs the calculations: it starts with `/`; made once with `d3_tables.py` (below) |
+
+```toml
+[mlip.dispersion]
+parameters = "/path/to/dftd3_parameters.pt"
+```
+
+The D3 of the workflow (`registry.D3_BJ_PBE`):
+
+| | Value |
+|---|---|
+| damping | Becke-Johnson (D3(BJ)) |
+| terms | two-body only: no three-body (ATM) term |
+| parameters | those of PBE: s6 = 1.0, a1 = 0.4289, s8 = 0.7875, a2 = 4.4407 bohr (simple-dftd3, `assets/parameters.toml`; Grimme, Ehrlich, Goerigk, J. Comput. Chem. 32, 1456 (2011)) |
+| cutoff | 95 bohr (50.27 Å), the default of TorchSim; no separate cutoff for the coordination numbers |
+| reference tables | C6 coefficients, radii and coordination numbers of the Fortran code of DFT-D3 of the Grimme group, elements 1-94 |
+| precision | single precision in the kernel, whatever `default_dtype` |
+
+- **Only for models trained without dispersion with PBE or PBE+U**, e.g.
+  MACE-OMAT-0 or the head `omat_pbe` of MACE-MH-1. A model trained on data
+  with a dispersion (e.g. MACE-OFF23, MACE-OMOL-0) would count it twice, and
+  a model of another functional (e.g. r2SCAN) needs other parameters. The
+  file of the model does not say what it was trained on: the choice is the
+  user's ([mlip_torchsim.md](mlip_torchsim.md), "Models").
+- **"D3" is not one energy model.** Another program calls D3 another form:
+  pw.x, for instance, uses zero damping and the three-body term by default
+  (`vdw_corr = "grimme-d3"`). Results with this D3 are compared with pw.x only
+  with `dftd3_version = 4` and `dftd3_threebody = .false.`, and even then the
+  cutoffs differ.
+- **The file of the tables** is made once on a machine that reaches the
+  internet, with the Python of the environment of the MLIP:
+
+  ```bash
+  <python of the MLIP> -I <repository>/triboworkflow/engines/mlip/d3_tables.py /path/to/dftd3_parameters.pt
+  ```
+
+  The script downloads the Fortran code of DFT-D3 from the site of the
+  Grimme group (it checks its MD5), or reads `dftd3.f` and `pars.f` of a
+  local copy with `--from-dir DIR`, and writes the tables with `torch.save`.
+  It never overwrites a file and prints its SHA-256, the one that the
+  calculations record as `dispersion_sha256`. It adapts the example of
+  nvalchemi-toolkit-ops (NVIDIA, Apache-2.0), see its header.
+- **With ASE** (outside the chain) the table is not used.
 
 ## Fingerprint and energy model
 
@@ -362,9 +445,12 @@ combined with others.
 With `engine = "mlip-torchsim"`:
 
 - **Energy model:** the backend (`torchsim`) and `type`, `path`, `kwargs`
-  and `version` of `[mlip]`. The energies of two models, or of the same
-  model with another `default_dtype`, are never combined; nor are those of
-  an MLIP and of pw.x.
+  and `version` of `[mlip]`; with `[mlip.dispersion]`, also `dispersion`:
+  the D3 as the executor creates it (its class, s6, a1, s8, a2, cutoff and
+  the file of the tables). The energies of two models, of the same model
+  with another `default_dtype`, or with and without D3, are never combined;
+  nor are those of an MLIP and of pw.x. Without `[mlip.dispersion]` the
+  energy model is the one of the earlier versions.
 - **Fingerprint:** the engine, the energy model, the calculation type, the
   structure as written in `structure_in.extxyz` (cell, elements, positions,
   `move_mask`), `fmax` and the optimizers. `maxsteps` is outside it, as
