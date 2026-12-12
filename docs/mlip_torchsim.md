@@ -258,6 +258,13 @@ The scheduler reads `max_atoms` at every round, so the later calls are
 already split and the failed call is paid once. Each split is printed.
 `max_atoms` can also be set from the start.
 
+The error is recognised by its type, `torch.cuda.OutOfMemoryError`, or by
+its message: a part of the model compiled with TorchScript, as in MACE,
+raises it again as a `RuntimeError` whose message keeps a line that starts
+with `CUDA out of memory.`. Any other error of a call is printed once in
+the log, with its traceback; each calculation of the call then says so in
+one line, and its `result.json` has the error.
+
 The exit code is 0 when every calculation has its `result.json`, also
 with `ok` false, and 1 otherwise. The states are always read
 calculation by calculation, with `ase_job.ase_status`.
@@ -381,7 +388,18 @@ then have no GPU, even if the model loads. Warp prints the CUDA version
 of the driver it uses when it starts (`Driver …`); `nvidia-smi` gives
 the driver of the node, not one loaded by the jobscript.
 
-These modules have not yet been run with them on a GPU.
+**Loading of files.** `mace-torch` sets `TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD=1`
+when it is imported (`mace/__init__.py`), to load its model files. Every
+later `torch.load` of the process that does not pass `weights_only` then
+unpickles the whole file, which can run code, and `torch` warns of it
+(`UserWarning: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD
+detected`, in the log of every batch). Use only model files from a source
+you trust; the SHA-256 recorded in each calculation identifies the file
+used. The tables of D3 are loaded with `weights_only=True`.
+
+These modules have been run on an NVIDIA A100 with Python 3.12, `torch`
+2.8.0 (`cu126`), `mace-torch` 0.3.17, `nvalchemi-toolkit-ops` 0.4.1 and
+`warp-lang` 1.20.1, without D3.
 
 ## What is not done
 
@@ -389,12 +407,13 @@ These modules have not yet been run with them on a GPU.
   autobatchers of TorchSim and a run on CPU are not available.
 - The other MLIP backends (ASE, LAMMPS) are not engines of the workflow;
   `charge` runs with pw.x only.
-- The following have not been checked: the loading of MACE-OMAT-0 by
-  `MaceModel`, the memory of a real GPU, the gain over the same
-  calculations run one after another, the differences between batched
-  and sequential results on a GPU, and a run of the workflow with a real
-  model (the tests use an executor with the EMT potential of ASE). They
-  need a GPU.
+- Checked on one GPU, without D3: the loading of MACE-OMAT-0 by
+  `MaceModel`, the single points of TorchSim against the ASE calculator
+  and in a batch against one at a time (energies within 1e-10 eV, forces
+  within 1e-9 eV/Å), relaxations in a batch and one at a time, and a run
+  of the interface workflow. Not checked yet: the split of a call that
+  runs out of the memory of a real GPU, the fallback on `FIRE2` in a
+  batch, and the gain over the same calculations run one after another.
 - D3 has not been run. Not checked: its energies against another
   implementation of D3 (no public test of TorchSim or of its kernel
   compares them with the code of Grimme), that the array `r2r4` of the

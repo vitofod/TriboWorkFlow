@@ -64,8 +64,9 @@ Failures:
 - an error before the calculations start (CUDA, the files, the loading of the model or of
   D3, the head) goes in the ``result.json`` of every calculation of the batch;
 - an error of the model on a call fails every calculation of that call, with the error in
-  their ``result.json``. When the GPU runs out of memory the call is split instead
-  (``HalvingBackend``);
+  their ``result.json``; its traceback is printed once, and each calculation prints one line.
+  When the GPU runs out of memory the call is split instead (``HalvingBackend``), also when
+  TorchScript raises that error again as a ``RuntimeError`` (``is_out_of_memory``);
 - a process that is killed leaves no ``result.json``, and ``structure_last.extxyz`` of each
   calculation that started.
 
@@ -92,6 +93,7 @@ import importlib
 import importlib.util
 import json
 import os
+import re
 import sys
 import time
 import traceback
@@ -114,6 +116,13 @@ PROPERTIES = ('energy', 'forces', 'stress')
 BATCH_PACKAGES = ('torch-sim-atomistic', 'atombatch', 'nvalchemi-toolkit-ops', 'warp-lang')
 # Tensors of the file of the reference tables of D3 (d3_tables.py).
 D3_TABLES = ('rcov', 'r4r2', 'c6ab', 'cn_ref')
+
+# Line of the message of the CUDA allocator when the GPU runs out of memory, alone or after
+# ``RuntimeError: `` in the message of the error that TorchScript raises again.
+OUT_OF_MEMORY = re.compile(r'^(?:RuntimeError: )?CUDA out of memory\.', re.MULTILINE)
+# Attribute set on an error of the model once its traceback is printed: atombatch raises the
+# same error in every calculation of the call, which then prints one line instead.
+TRACEBACK_PRINTED = 'torchsim_run_traceback_printed'
 
 
 def load_ase_run():
@@ -229,10 +238,17 @@ def prepare_model(batch):
 
 
 def is_out_of_memory(error):
-    """Whether an error is the GPU running out of memory."""
+    """Whether an error is the GPU running out of memory.
+
+    Either ``torch.cuda.OutOfMemoryError`` or a ``RuntimeError`` with a line of its message
+    that starts with the message of the CUDA allocator (``OUT_OF_MEMORY``). The message is read
+    because TorchScript, which runs the compiled parts of a model (e.g. of MACE), raises the
+    error of the allocator again as a plain ``RuntimeError`` that keeps only its message.
+    """
     import torch
 
-    return isinstance(error, torch.cuda.OutOfMemoryError)
+    return (isinstance(error, torch.cuda.OutOfMemoryError)
+            or (isinstance(error, RuntimeError) and OUT_OF_MEMORY.search(str(error)) is not None))
 
 
 def free_gpu_memory():
@@ -254,12 +270,14 @@ class HalvingBackend(Backend):
 
     Notes
     -----
-    On a call that runs out of memory, the memory cached by ``torch`` is freed, ``max_atoms``
-    is lowered to half the atoms of that call, and the two halves of the structures are
-    evaluated, each halved again if it runs out of memory too. The scheduler reads
-    ``max_atoms`` at every round, so the later calls are already split, and the failed call is
-    paid once. The results are those of the structures in the order given. Any other error, or
-    one structure alone that does not fit, is raised: it fails the calculations of the call.
+    On a call that runs out of memory (``is_out_of_memory``), the memory cached by ``torch`` is
+    freed, ``max_atoms`` is lowered to half the atoms of that call, and the two halves of the
+    structures are evaluated, each halved again if it runs out of memory too. The scheduler
+    reads ``max_atoms`` at every round, so the later calls are already split, and the failed
+    call is paid once. The results are those of the structures in the order given. Any other
+    error, or one structure alone that does not fit, is raised: it fails the calculations of
+    the call. Its traceback is printed here, once, and the error is marked
+    (``TRACEBACK_PRINTED``) so that ``run_task`` does not print it again for each calculation.
     """
 
     def __init__(self, backend, max_atoms=None):
@@ -267,14 +285,19 @@ class HalvingBackend(Backend):
         self.max_atoms = max_atoms
 
     def evaluate(self, structures, properties):
+        atoms = sum(len(structure) for structure in structures)
         try:
             return self.backend.evaluate(structures, properties)
         except Exception as error:
             if len(structures) == 1 or not is_out_of_memory(error):
+                print(f'call of the model failed on {len(structures)} structures, {atoms} atoms:',
+                      file=sys.stderr, flush=True)
+                traceback.print_exc()
+                setattr(error, TRACEBACK_PRINTED, True)
                 raise
-        # Outside the except clause, so that the tensors of the failed call are released.
+        # Outside the except clause, so that the tensors of the failed call are released, and so
+        # that the error of a half, already printed, goes up without being caught again here.
         free_gpu_memory()
-        atoms = sum(len(structure) for structure in structures)
         self.max_atoms = atoms // 2 if self.max_atoms is None else min(self.max_atoms, atoms // 2)
         print(f'out of GPU memory on {len(structures)} structures, {atoms} atoms: evaluated in '
               f'two halves; max_atoms = {self.max_atoms}', file=sys.stderr, flush=True)
@@ -304,6 +327,11 @@ def run_task(context, job_path, started, device, observed):
     -------
     bool
         ``ok`` of the result.
+
+    Notes
+    -----
+    An error goes in ``result.json`` and its traceback to stderr, after the path of the job;
+    for an error of the model already printed by ``HalvingBackend``, one line only.
     """
     result_path = Path(job_path).resolve().parent / ase_run.RESULT_FILE
     try:
@@ -313,8 +341,12 @@ def run_task(context, job_path, started, device, observed):
         result['observed'].update((key, value) for key, value in observed.items()
                                   if key != 'versions')
     except Exception as error:  # the error is the result: the workflow reads result.json
-        print(f'{job_path}:', file=sys.stderr)
-        traceback.print_exc()
+        if getattr(error, TRACEBACK_PRINTED, False):
+            print(f'{job_path}: failed with the error of its call of the model (traceback '
+                  'above)', file=sys.stderr, flush=True)
+        else:
+            print(f'{job_path}:', file=sys.stderr)
+            traceback.print_exc()
         result = {'ok': False, 'error': f'{type(error).__name__}: {error}'}
     ase_run.write_result(result_path, result)
     print(f"{'done' if result['ok'] else 'failed'}: {result_path}", flush=True)
