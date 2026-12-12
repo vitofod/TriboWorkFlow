@@ -135,6 +135,10 @@ torch_sim.models.mace.MaceModel(model=<path>, device=cuda, dtype=<default_dtype>
   take the head called `default` or the first, with a warning only.
 - Options that change the kernels, such as `enable_cueq`, are off
   unless `kwargs` turns them on.
+- The neighbor list is the default of `MaceModel` (`torchsim_nl` of
+  TorchSim). It runs the one of nvalchemi-toolkit-ops, on Warp, whenever
+  that package can be imported, and `torch-sim-atomistic` 0.7.0 always
+  installs it: Warp must see the GPU also without D3 ("Environment").
 
 `MACE_MP` (the foundation models by name, downloaded when first used)
 and `DP` are not available with TorchSim: the nodes of a cluster often
@@ -339,8 +343,8 @@ These are the versions it was written for:
 | `torch-sim-atomistic` | 0.7.0 |
 | `atombatch` | 0.2.3 |
 | `ase` | 3.26.0, as the workflow |
-| `nvalchemi-toolkit-ops` | installed with `torch-sim-atomistic` (`[torch]`, ≥ 0.4.0): the kernel of D3 |
-| `warp-lang` | installed with `nvalchemi-toolkit-ops` |
+| `nvalchemi-toolkit-ops` | installed with `torch-sim-atomistic` (`[torch]`, ≥ 0.4.0): the neighbor list of the model and the kernel of D3 |
+| `warp-lang` | installed with `nvalchemi-toolkit-ops`; its CUDA build must suit the driver of the GPU nodes (below) |
 
 `torch-sim-atomistic` 0.7.0 asks for `nvalchemi-toolkit-ops[torch]>=0.4.0`
 without an upper bound. Its extra `[torch]` asks for `torch>=2.8.0` at
@@ -348,6 +352,34 @@ without an upper bound. Its extra `[torch]` asks for `torch>=2.8.0` at
 `torch` with CUDA of the cluster. Install `torch` first and give
 `nvalchemi-toolkit-ops` a version that accepts it. Its version and that of
 `warp-lang` are recorded in `observed`.
+
+**CUDA driver.** Two libraries use the GPU of a job, `torch` and Warp,
+and each needs an NVIDIA driver recent enough for the CUDA version it was
+built with:
+
+| Package | CUDA of the build | Driver |
+|---|---|---|
+| `torch` | that of the wheel chosen (e.g. `cu126`) | see the installation guide of PyTorch |
+| `warp-lang` from PyPI (1.20.1) | 13 | R580 series or newer (CUDA 13) |
+| `warp-lang` `+cu12` (releases of Warp on GitHub) | 12 | R525 series or newer |
+
+Make sure that the jobs that run the MLIP (those of the workflow and
+those of `tests/hpc/mlip_check.py`) see a suitable driver: the one of
+the GPU nodes, or the one that the jobscript loads (e.g. a module of the
+cluster). Check it in a job with one GPU, with the jobscript of the
+calculations:
+
+```bash
+python -c "import torch; print(torch.cuda.is_available())"
+python -c "import warp as wp; wp.init(); print(wp.is_cuda_available())"
+```
+
+Both must print `True`. With a driver too old for its build, Warp
+prints `Insufficient CUDA driver version` when it starts and sees only
+the CPU, while `torch` may still see the GPU: the neighbor list and D3
+then have no GPU, even if the model loads. Warp prints the CUDA version
+of the driver it uses when it starts (`Driver …`); `nvidia-smi` gives
+the driver of the node, not one loaded by the jobscript.
 
 These modules have not yet been run with them on a GPU.
 
