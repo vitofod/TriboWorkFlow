@@ -61,9 +61,12 @@ on the geometries of pw.x. The last line is ``PASS``
 with a ``PROBLEM`` (1); the diagnostic does not decide it.
 
 ``compare`` reads the entries of two runs of one interface, one with pw.x and one with the
-MLIP, both analysed with the same version of the package, and prints the indicators of the
-interface with their differences and the tolerances of ``QE_TOLERANCES``: site of the minimum
-and of the maximum of the static PES, corrugation of the static PES per area, adhesion
+MLIP, both analysed with the same version of the package: it refuses two runs whose initial
+interfaces differ, or whose high-symmetry positions of the interface (``highsym.inter_all``)
+differ, as for a run analysed with an older version of the package, to be analysed again
+(``match`` and the steps after it). It prints the indicators of the interface with their
+differences and the tolerances of ``QE_TOLERANCES``: site of the minimum and of the maximum of
+the static PES, corrugation of the static PES per area, adhesion
 energies, position and depth of the minimum of the PPES, shear strength along each path. Every
 difference of energies is taken within one engine, from the entries its own analysis wrote.
 It also reports, without a tolerance, the order of the sites, the energy of each site of the
@@ -140,6 +143,9 @@ REPORTED = 'reported'
 # Two runs are of one interface when their initial interfaces have the same cell, the same
 # atoms in the same order and slabs, and the same positions, within this distance (angstrom).
 SAME_INTERFACE = 1e-4
+# Two runs have the same high-symmetry positions of the interface within this distance, per
+# coordinate (angstrom).
+SAME_HIGHSYM = 1e-6
 # Forces of two calculations are compared only on one periodic geometry: the same cell, atoms
 # and positions within this distance (angstrom).
 SAME_GEOMETRY = 1e-6
@@ -472,7 +478,9 @@ def check_failures(rep):
                              f'{RESULT_FILE}: {", ".join(missing[:5])}')
         for error in sorted(set(failed.values())):
             names = [name for name, e in failed.items() if e == error]
-            rep.findings.add('PROBLEM', case, f'{len(names)} calculations failed: {error} '
+            # A traceback (of TorchScript, for one) ends with the line that says what failed.
+            last_line = error.strip().splitlines()[-1]
+            rep.findings.add('PROBLEM', case, f'{len(names)} calculations failed: {last_line} '
                              f'({", ".join(names[:3])})')
         if not missing and not failed:
             rep.findings.add('ok', case, f'{len(results)} calculations ended well')
@@ -686,26 +694,45 @@ def check_relaxations(rep):
         rep.findings.add('ok' if fixed else 'not observed', 'relax',
                          f'none of {fixed} fixed cartesian components moved (tol '
                          f'{TOLERANCES["fixed_positions"]:.0e} angstrom)')
+    # The fallback is observed only when FIRE2 made steps: a copy whose BFGSLineSearch
+    # converges exactly at maxsteps has no fallback.
     name = rep.plan['fallback']['name']
-    reasons = {case: (rep.good(case).get(name) or {}).get('fallback')
-               for case in ('relax_batch', 'relax_sequence')}
-    if all(reasons.values()):
-        rep.findings.add('ok', 'relax', f'{name}: FIRE2 ran after BFGSLineSearch ({reasons})')
+    found = {case: rep.good(case).get(name) or {} for case in RELAX_CASES}
+    text = '; '.join(f'{case}: fallback {result.get("fallback")}, steps {result.get("steps")}'
+                     for case, result in found.items())
+    if all(result.get('fallback') and result['steps']['FIRE2'] > 0 for result in found.values()):
+        rep.findings.add('ok', 'relax', f'{name}: FIRE2 ran after BFGSLineSearch ({text})')
     else:
-        rep.findings.add('not observed', 'relax', f'{name}: no fallback on FIRE2 ({reasons}): '
-                         'prepare again with a smaller --fallback-maxsteps')
+        rep.findings.add('not observed', 'relax', f'{name}: no fallback on FIRE2 ({text}): '
+                         'prepare again with a smaller --fallback-maxsteps (e.g. 1)')
 
 
 def check_memory(rep):
-    """The batch beyond the memory of the GPU: halved calls and copies with one energy."""
+    """The batch beyond the memory of the GPU: halved calls, no calculation failed out of
+    memory, and copies with one energy."""
     if not rep.ran('oom'):
         rep.findings.add('not observed', 'oom', 'not run')
         return
     halvings = _OUT_OF_MEMORY.findall(rep.log('oom'))
     atoms = rep.plan['oom']['atoms']
-    if halvings:
+    unfinished = [result for result in rep.results['oom'].values()
+                  if result is None or not result['ok']]
+    out_of_memory = sum(1 for result in unfinished
+                        if result is not None and 'out of memory' in result['error'])
+    if halvings and not out_of_memory:
         rep.findings.add('ok', 'oom', f'{len(halvings)} calls halved; the first on '
                          f'{halvings[0][1]} atoms, max_atoms learned {halvings[-1][2]}')
+    elif halvings:
+        rep.findings.add('PROBLEM', 'oom', f'{len(halvings)} calls halved, max_atoms learned '
+                         f'{halvings[-1][2]}, but {out_of_memory} calculations still failed out '
+                         'of memory')
+    elif out_of_memory:
+        rep.findings.add('PROBLEM', 'oom', f'the GPU ran out of memory with {atoms} atoms but no '
+                         f'call was halved: the error was not recognised ({out_of_memory} '
+                         'calculations failed out of memory)')
+    elif unfinished:
+        rep.findings.add('not observed', 'oom', f'no call ran out of memory with {atoms} atoms; '
+                         f'{len(unfinished)} calculations did not end well, for other reasons')
     else:
         rep.findings.add('not observed', 'oom', f'no call ran out of memory with {atoms} '
                          'atoms: prepare again with more --oom-copies')
@@ -901,6 +928,39 @@ def interface_mismatch(first, second):
     return None
 
 
+def _sorted_positions(positions):
+    # Sorted on rounded coordinates: positions that differ only by the rounding of the machine
+    # (0 and 4e-16) keep the same order in both runs.
+    return np.array(sorted(positions, key=lambda p: [round(x, 6) for x in p]), dtype=float)
+
+
+def highsym_mismatch(first, second):
+    """Why two documents do not have the same high-symmetry positions of the interface, or None
+    when they have.
+
+    The PES, and the shear strength taken from it, are interpolated on the positions of
+    ``highsym.inter_all`` (site -> positions ``[x, y]`` replicated in the cell, angstrom): two
+    runs with other positions give other indicators on the same energies. The same positions
+    are the same sites, the same number of positions per site, and the same positions in any
+    order, within ``SAME_HIGHSYM``.
+    """
+    found = [_get(document, 'highsym', 'inter_all') for document in (first, second)]
+    if None in found:
+        return 'highsym.inter_all missing'
+    counts = [{site: len(positions) for site, positions in entry.items()} for entry in found]
+    if counts[0] != counts[1]:
+        totals = [sum(count.values()) for count in counts]
+        if totals[0] != totals[1]:
+            return f'highsym.inter_all: {totals[0]} and {totals[1]} positions'
+        return f'highsym.inter_all: positions per site {counts[0]} and {counts[1]}'
+    for site in sorted(found[0]):
+        shift = float(np.abs(_sorted_positions(found[0][site])
+                             - _sorted_positions(found[1][site])).max())
+        if shift > SAME_HIGHSYM:
+            return f'highsym.inter_all: positions of {site} up to {shift:.1e} angstrom apart'
+    return None
+
+
 def geometry_of(structure):
     """``(cell, symbols, cartesian positions)`` of a pymatgen structure, in angstrom."""
     return (structure.lattice.matrix, [site.specie.symbol for site in structure],
@@ -1031,7 +1091,8 @@ def indicators(qe, mlip):
             rows.append((name, a, b, None, None, shown, None))
             return
         relative = None if absolute else _relative(b, a)
-        within = abs(b - a) <= tolerance if absolute else relative <= tolerance
+        # A Python bool, also for values from numpy: verdict and _show test for one.
+        within = bool(abs(b - a) <= tolerance if absolute else relative <= tolerance)
         rows.append((name, a, b, abs(b - a), relative, shown, within))
 
     def reported(name, a, b):
@@ -1127,6 +1188,11 @@ def compare(args):
     if mismatch:
         raise RunError(f'the two runs do not have the same interface ({mismatch}): they are '
                        'not comparable')
+    mismatch = highsym_mismatch(qe, mlip)
+    if mismatch:
+        raise RunError(f'the two runs do not have the same high-symmetry positions ({mismatch}): '
+                       'analyse the older run again with this version of the package (match and '
+                       'the steps after it)')
     rows = indicators(qe, mlip)
     print(f'pw.x {Path(args.qe_run).resolve()}\nMLIP {Path(args.mlip_run).resolve()}\n')
     width = max(len(row[0]) for row in rows)
@@ -1156,7 +1222,8 @@ def main(argv=None):
     p.add_argument('--sp-step', default='pes_scf', help='step of the single points')
     p.add_argument('--relax-step', default='pes', help='step of the relaxations')
     p.add_argument('--fallback-maxsteps', type=int, default=5, help='maxsteps of the copy that '
-                   'falls back on FIRE2 (default 5)')
+                   'falls back on FIRE2, fewer than the steps BFGSLineSearch needs to converge '
+                   '(default 5)')
     p.add_argument('--oom-repeat', type=int, default=4, help='the structure of oom is repeated '
                    'N x N in the plane (default 4)')
     p.add_argument('--oom-copies', type=int, default=200, help='copies in the batch of oom '

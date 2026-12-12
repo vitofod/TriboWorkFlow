@@ -262,7 +262,9 @@ Before:
 1. The environment of the MLIP, with the versions of
    [mlip_torchsim.md](mlip_torchsim.md) ("Environment"), and the file of the
    model on the cluster.
-2. A jobscript that asks for one GPU (`--gres=gpu:1` with Slurm).
+2. A jobscript that asks for one GPU (`--gres=gpu:1` with Slurm) and
+   gives `torch` and Warp a suitable CUDA driver, as the jobscript of the
+   calculations ([mlip_torchsim.md](mlip_torchsim.md), "CUDA driver").
 3. A run of the interface workflow with `[interface] engine =
    "mlip-torchsim"` and `default_dtype = "float64"` in `[mlip].kwargs`
    ([configuration.md](configuration.md)), whose steps `pes` and `pes_scf`
@@ -283,7 +285,7 @@ nothing in the runs. Options:
 | Option | Default | What it does |
 |---|---|---|
 | `--copies N` | 1 | each single point and relaxation N times, for the times |
-| `--fallback-maxsteps N` | 5 | `maxsteps` of the copy of the first relaxation that falls back on `FIRE2` |
+| `--fallback-maxsteps N` | 5 | `maxsteps` of the copy of the first relaxation that falls back on `FIRE2`; 1 when the report says that `FIRE2` did not run (the copy converged within N steps) |
 | `--oom-repeat N` | 4 | the structure of the case `oom` is the first one of `pes_scf` repeated N x N in the plane |
 | `--oom-copies N` | 200 | copies of that structure in the batch of `oom` |
 | `--sp-step`, `--relax-step` | `pes_scf`, `pes` | the steps the single points and the relaxations come from |
@@ -328,13 +330,13 @@ $MC report <copy of the folder>
 
 | Topic | `ok` when |
 |---|---|
-| `<case>` | every calculation wrote a `result.json` that says it ended well |
+| `<case>` | every calculation wrote a `result.json` that says it ended well; the calculations that failed with one error are counted together, with the last line of the error |
 | `environment` | the versions of the environment (those of `nvalchemi-toolkit-ops` and `warp-lang` are shown, not pinned), one device of CUDA, `torch.float64` with TorchSim and `default_dtype = "float64"` for ASE (else `PROBLEM`: the tolerances hold in double precision), one file of the model; one SHA-256 of the model file in every calculation, and of the file of the tables of D3 in those with D3 (two are a `PROBLEM`); one head, the same with ASE and TorchSim, and the one written in `kwargs` of `[mlip]` when one is written (another is a `PROBLEM`) |
 | `gpu` | the GPU was used (utilization above zero); a `note` if the job sees more than one |
 | `sp TorchSim/ASE`, `sp batch/sequence` | energy within 1e-6 eV, forces within 1e-5 eV/Å, stress within 1e-6 eV/Å³; `not observed` when a stress is missing on one side |
 | `times` | always: the times of the batches against one at a time, and the calls of the model |
-| `relax` | same state and fallback, energy within 1e-4 eV and positions within 1e-3 Å in a batch and one at a time; no fixed component moved; `FIRE2` ran in the fallback copy (else `not observed`) |
-| `oom` | at least one call halved for the memory (else `not observed`: more `--oom-copies`), and the copies of one structure with one energy |
+| `relax` | same state and fallback, energy within 1e-4 eV and positions within 1e-3 Å in a batch and one at a time; no fixed component moved; the fallback copy fell back on `FIRE2`, which made at least one step, in a batch and one at a time (else `not observed`: a smaller `--fallback-maxsteps`) |
+| `oom` | at least one call halved for the memory and no calculation failed out of memory, and the copies of one structure with one energy. A `PROBLEM` when calculations failed out of memory: without any call halved (the error was not recognised) or after the halving (one structure alone too large). `not observed` when no call ran out of memory: more `--oom-copies` |
 | `d3 batch/sequence` (with D3) | energy within 1e-4 eV, forces within 1e-4 eV/Å, stress within 1e-6 eV/Å³: the kernel of D3 computes in single precision |
 | `d3` (with D3) | every single point of `d3_batch` observed the tables of D3 and none of `sp_batch` did; the contribution of D3 (`d3_batch` minus `sp_batch`) is finite and negative on every structure. The line gives its range, its spread over the structures (how much D3 changes the relative energies of the PES) and the largest change of a force |
 | `qe geometries` | a `note` for each geometry of pw.x, never `ok` nor `PROBLEM`: see below |
@@ -375,7 +377,23 @@ $MC compare <run with pw.x> <run with the MLIP>
 ```
 
 `compare` refuses two runs whose initial interfaces are not one (the same
-check as `prepare --qe-run`). Each value comes from the entries that the
+check as `prepare --qe-run`). It also refuses two runs whose replicated
+positions of the high-symmetry points (`highsym.inter_all`, written by
+`match`) differ: the interpolated PES and the shear strength depend on
+them, and an earlier version of the package placed fewer of them. Analyse
+the older run again with this version, on a copy and without the machine:
+nothing is submitted, and `prepare` keeps the calculations that agree
+with the settings.
+
+```bash
+triboworkflow analyse match -r <copy>
+triboworkflow prepare pes -r <copy>; triboworkflow analyse pes -r <copy>
+triboworkflow prepare pes_scf -r <copy>; triboworkflow analyse pes_scf -r <copy>
+triboworkflow analyse plotpes -r <copy>; triboworkflow analyse plotpes_scf -r <copy>
+triboworkflow analyse shear -r <copy>
+```
+
+Each value comes from the entries that the
 analysis of its own run wrote: every difference of energies is taken within
 one engine, with the same references, and only the results are compared. For
 each indicator it prints the two values, their absolute and relative
