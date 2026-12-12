@@ -358,6 +358,7 @@ def interface_document(symbol='Ni', zero_first_ppes=False):
     levels = [-200.0, -199.0, -198.0]
     return {'structure': {'init': {'interface': structure},
                           'opt': {'regular': {'interface_min': structure}}},
+            'highsym': {'inter_all': {site: [[i, 0], [i, 2]] for i, site in enumerate(labels)}},
             'pes_scf': {'data': {site: {'output': {'energy': energy, 'forces': None}}
                                  for site, energy in zip(labels, levels)},
                         'energy': {'min_site': 'a', 'max_site': 'c',
@@ -388,6 +389,7 @@ def test_compare_verdict_depends_on_energy_differences_and_ignores_force_residua
         tmp_path, capsys, bad_adhesion):
     qe = interface_document()
     mlip = copy.deepcopy(qe)
+    mlip['highsym']['inter_all']['a'].reverse()
     for item in mlip['pes_scf']['data'].values():
         item['output']['energy'] -= 100
         item['output']['forces'] = [[0.0, 0.0, 10.0]] * 2
@@ -396,7 +398,10 @@ def test_compare_verdict_depends_on_energy_differences_and_ignores_force_residua
     if bad_adhesion:
         mlip['adhesion']['regular']['min_site']['adhesion_energy_jm2'] = -5.0
     assert compare_runs(tmp_path, qe, mlip) == 0
-    result = capsys.readouterr().out.splitlines()[-1]
+    lines = capsys.readouterr().out.splitlines()
+    adhesion = next(line for line in lines if line.lstrip().startswith('adhesion regular min_site'))
+    assert adhesion.split()[-1] == ('no' if bad_adhesion else 'yes')
+    result = lines[-1]
     if bad_adhesion:
         assert result.endswith('no, outside: adhesion regular min_site (J/m^2)')
     else:
@@ -422,6 +427,24 @@ def test_compare_is_incomplete_when_neither_side_has_a_required_topic(tmp_path, 
 def test_compare_rejects_different_interfaces_with_the_same_cell(tmp_path, capsys):
     assert compare_runs(tmp_path, interface_document('Ni'), interface_document('Fe')) == 1
     assert 'comparable' in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(('positions', 'reason'), [
+    pytest.param(None, 'highsym.inter_all missing', id='missing-grid'),
+    pytest.param([[0, 0]], '6 and 5 positions', id='missing-position'),
+    pytest.param([[0, 0], [0, 2.1]], 'positions of a up to', id='shifted-position'),
+])
+def test_compare_rejects_missing_or_different_highsym_positions(tmp_path, capsys, positions, reason):
+    qe = interface_document()
+    mlip = copy.deepcopy(qe)
+    if positions is None:
+        del mlip['highsym']['inter_all']
+    else:
+        mlip['highsym']['inter_all']['a'] = positions
+    assert compare_runs(tmp_path, qe, mlip) == 1
+    captured = capsys.readouterr()
+    assert reason in captured.err
+    assert 'RESULT:' not in captured.out
 
 
 def test_compare_accepts_periodic_images_but_checks_positions_and_slab_assignment():
