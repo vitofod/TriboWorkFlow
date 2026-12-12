@@ -238,6 +238,25 @@ def test_report_rejects_an_observed_head_different_from_the_requested_head(obser
     assert check.outcome(rep.findings)[1] == 1
 
 
+def test_report_preserves_the_head_mismatch_if_another_observation_is_missing(observed_check):
+    out, plan = observed_check
+    plan['mlip']['kwargs']['head'] = 'pbe'
+    dump(out / 'mlip_check.json', plan)
+    wrong = first_result(out, plan, 'sp_ase')
+    missing = first_result(out, plan, 'sp_sequence')
+    result = read(wrong)
+    result['observed']['head'] = 'r2scan'
+    dump(wrong, result)
+    result = read(missing)
+    del result['observed']['head']
+    dump(missing, result)
+
+    rep = check.make_report(out)
+    assert any(v == 'PROBLEM' and s == 'environment' and 'r2scan' in detail
+               for v, s, detail in rep.findings.items)
+    assert check.outcome(rep.findings)[1] == 1
+
+
 def test_report_reads_the_evidence_without_changing_it(observed_check, capsys):
     out, _ = observed_check
     before = tree(out)
@@ -561,6 +580,20 @@ def test_optional_f1_data_cannot_fail_an_otherwise_passing_engine_check(
     report = capsys.readouterr().out
     assert status == 0, report
     assert report.splitlines()[-1] == 'CHECK OF THE ENGINE: PASS'
+
+
+def test_f1_reports_d3_forces_as_a_diagnostic(optional_diagnostic):
+    out, case, _, names = optional_diagnostic
+    (case / 'wall.txt').write_text('2.0 6.0\n', encoding='utf-8')
+    path = case / names[0] / 'result.json'
+    result = read(path)
+    result['observed']['dispersion_sha256'] = D3_SHA256
+    dump(path, result)
+
+    rep = check.make_report(out)
+    assert any(v == 'note' and s == check.QE_SUBJECT and 'MLIP + D3 max |F|' in detail
+               for v, s, detail in rep.findings.items)
+    assert check.outcome(rep.findings) == ('PASS', 0)
 
 
 def test_f1_does_not_pair_qe_forces_with_a_different_final_structure(qe_source):

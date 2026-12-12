@@ -223,20 +223,28 @@ def test_submission_uses_the_mlip_engine_and_resources_from_toml(run, fake_slurm
         assert value.resources == {'max_active': 6, 'max_atoms': 800}
 
 
-def test_worker_launch_uses_d3_from_the_prepared_record(run, monkeypatch):
+@pytest.mark.parametrize('with_d3', [False, True], ids=['legacy-record', 'd3-record'])
+def test_worker_uses_the_prepared_record_to_select_dispersion(run, monkeypatch, with_d3):
     use_mlip(run)
     config = run / 'config.toml'
-    config.write_text(config.read_text(encoding='utf-8') +
-                      '\n[mlip.dispersion]\nparameters = "/models/tables.pt"\n', encoding='utf-8')
+    plain = config.read_text(encoding='utf-8')
+    if with_d3:
+        config.write_text(plain + '\n[mlip.dispersion]\nparameters = "/models/tables.pt"\n',
+                          encoding='utf-8')
     launches = executor(monkeypatch)
     calc_id = StaticPesStep().prepare(run, SYSTEM)[0]
-    dispersion = record(run, calc_id).energy_model['dispersion']
+    model = record(run, calc_id).energy_model
+    if with_d3:
+        assert model['dispersion']['parameters'] == '/models/tables.pt'
+    else:
+        assert 'dispersion' not in model
     manifest = group(run, 'pes_scf', initial_launches([calc_id]))
+    config.write_text(plain + '\n[mlip.dispersion]\nparameters = "/models/current-tables.pt"\n',
+                      encoding='utf-8')
     assert worker(manifest).run() == [(SYSTEM, calc_id, 'ran')]
     assert len(launches) == 1
     _, payload, _ = launches[0]
-    assert payload['dispersion'] == dispersion
-    assert payload['dispersion']['parameters'] == '/models/tables.pt'
+    assert payload['dispersion'] == model.get('dispersion')
     assert record(run, calc_id).is_complete
 
 

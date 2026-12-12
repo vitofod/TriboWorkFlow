@@ -19,6 +19,7 @@ import ase
 import numpy as np
 import pytest
 from ase.calculators.emt import EMT
+from ase.calculators.mixing import SumCalculator
 from ase.io import read
 from pymatgen.core import Structure
 
@@ -92,10 +93,14 @@ def test_observed(tmp_path):
     (['pbe', 'r2scan'], None, None),
     (['pbe', 'r2scan'], 'unknown', None),
 ])
-def test_head_selection_uses_the_checkpoint_heads(tmp_path, monkeypatch, heads, requested, chosen):
+@pytest.mark.parametrize('wrapped', [False, True], ids=['direct', 'sum-calculator'])
+def test_head_selection_uses_the_checkpoint_heads(
+        tmp_path, monkeypatch, heads, requested, chosen, wrapped):
     calculator = EMT()
     calculator.available_heads = heads
     calculator.head = requested if requested in heads else heads[-1]
+    if wrapped:
+        calculator = SumCalculator([calculator, EMT()])
     monkeypatch.setattr(ase_run, 'load_calculator', lambda call: calculator)
     model = {**helpers.EMT_CALL, 'kwargs': {} if requested is None else {'head': requested}}
     result = run(tmp_path, slab(), calculation='scf', model=model)
@@ -106,6 +111,19 @@ def test_head_selection_uses_the_checkpoint_heads(tmp_path, monkeypatch, heads, 
         assert result['ok']
         assert result['observed']['head'] == chosen
         assert result['observed']['heads'] == heads
+
+
+def test_a_sum_with_multiple_models_with_heads_is_ambiguous(tmp_path, monkeypatch):
+    mace, other = EMT(), EMT()
+    mace.available_heads = ['pbe']
+    other.available_heads = ['r2scan']
+    calculator = SumCalculator([mace, other])
+    monkeypatch.setattr(ase_run, 'load_calculator', lambda call: calculator)
+
+    result = run(tmp_path, slab(), calculation='scf')
+
+    assert not result['ok']
+    assert 'sums 2 models with heads' in result['error']
 
 
 def test_package_not_installed_is_recorded_as_null(tmp_path):
