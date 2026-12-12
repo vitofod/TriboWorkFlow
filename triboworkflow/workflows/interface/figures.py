@@ -5,7 +5,8 @@
 
 Every figure is laid out for one column of a two-column article: no title, a
 width of 8.5 cm, text of 8 points (ticks, legends) and 9 points (labels of
-the axes), serif in the figures of curves and sans-serif in the maps of the
+the axes; in the maps of the PES 11 points, and 10 for the label of the
+colour bar), serif in the figures of curves and sans-serif in the maps of the
 PES. Each is saved as a PNG of 600 dpi and as a PDF, whose vector paths go
 into LaTeX as they are, both cropped to what is drawn.
 
@@ -14,11 +15,13 @@ into LaTeX as they are, both cropped to what is drawn.
   of a square window centred on the minimum, whose side is 1.1 times the
   larger extent of the cell along x and y, on a grid of 300 x 300 points, with
   40 levels of the colour map ``RdYlBu_r`` and the minimum of the map at zero:
-  the colour bar gives the energy above the minimum in J/m^2, as tall as the
-  map. With ``points_png``, the same map is saved once more, in a PNG of its
-  own, with a black dot on every position given to the interpolation. With
-  ``paths``, the minimum energy paths of the step ``shear`` are drawn on the
-  map, which then covers them.
+  the colour bar gives Delta E, the energy above the minimum in J/m^2, as tall
+  as the map. The coordinates of the map are those of the interpolation,
+  translated so that the map starts at 0 along x and y, with the same step of
+  the ticks on both. With ``points_png``, the same map is saved once more, in
+  a PNG of its own, with a black dot on every position given to the
+  interpolation. With ``paths``, the minimum energy paths of the step
+  ``shear`` are drawn on the map, which then covers them.
 - ``profile_figure``: Delta E and the shear stress along each minimum energy
   path (step ``shear``).
 - ``ppes_figure``: the perpendicular PES, the energy against the distance
@@ -44,6 +47,7 @@ import matplotlib
 import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.figure import Figure
+from matplotlib.ticker import MultipleLocator
 
 # Side of the window of the map, in units of the larger extent of the cell along x and y:
 # at least one whole cell in both directions, with a small margin.
@@ -55,10 +59,9 @@ POINTS = 300
 LEVELS = 40
 COLOUR_MAP = 'RdYlBu_r'
 MAP_X_LABEL, MAP_Y_LABEL = 'x (Å)', 'y (Å)'  # the letter itself: mathtext slants \AA
-# The map is the energy above its minimum, not the adhesion energy.
+# Delta E, the energy above the minimum (not the adhesion energy): label of the colour bar
+# of the maps and of the energy in the figures of curves.
 # To remove: PES.plot labels the bar E_adh (J/m^2) (DEV-60).
-MAP_BAR_LABEL = r'energy above the minimum (J/m$^2$)'
-# Label of the energy above the minimum in the figures of curves.
 BAR_LABEL = r'$\Delta E$ (J/m$^2$)'
 # Dots on the positions given to the interpolation, in points: their size, and how it
 # decreases when the window holds many.
@@ -66,9 +69,11 @@ DOT_SIZE, DOT_SCALE = 3.0, 28.0
 # One column of a two-column article, in inches, and the height of the figures of curves.
 COLUMN_WIDTH = 8.5 / 2.54
 CURVE_HEIGHT = 0.75 * COLUMN_WIDTH
-# Points: axis labels and label of the colour bar, tick labels and legends.
+# Points: axis labels, tick labels and legends; in the maps, labels of the axes and of the
+# colour bar, two points larger than the labels and the ticks of the figures of curves.
 LABEL_SIZE = 9
 TICK_SIZE = 8
+MAP_LABEL_SIZE, MAP_BAR_LABEL_SIZE = LABEL_SIZE + 2, TICK_SIZE + 2
 # Every text in serif in the figures of curves, in sans-serif in the maps, the
 # mathematical text too.
 STYLE = {'font.family': 'serif', 'mathtext.fontset': 'dejavuserif'}
@@ -117,10 +122,10 @@ def save_figure(fig, png, pdf, stamp=None):
                 metadata={'CreationDate': None, 'Subject': stamp})
 
 
-def _label(ax, xlabel, ylabel):
-    """Labels of the axes and size of the ticks of the figures for an article."""
-    ax.set_xlabel(xlabel, fontsize=LABEL_SIZE)
-    ax.set_ylabel(ylabel, fontsize=LABEL_SIZE)
+def _label(ax, xlabel, ylabel, size=LABEL_SIZE):
+    """Labels of the axes (``size`` points) and size of the ticks of the figures for an article."""
+    ax.set_xlabel(xlabel, fontsize=size)
+    ax.set_ylabel(ylabel, fontsize=size)
     ax.tick_params(labelsize=TICK_SIZE)
 
 
@@ -250,17 +255,22 @@ def pes_figure(solver, png, pdf, paths=None, stamp=None, points_png=None):
 
     Notes
     -----
-    The map keeps the ratio of its axes: the height of the figure follows
-    from the width of one column. The colour bar is placed by hand next to
-    the map, with its height. The files are cropped to what is drawn, so
-    that no label is cut: they can be a little narrower than the column, and
-    LaTeX scales them to it. The figure is closed once saved.
+    The coordinates drawn are those of the interpolation (and of ``paths``),
+    translated so that the map starts at 0 on an axis whose window starts
+    below 0; map, paths and dots move together, so the figure is the same
+    with another origin. The ticks of y have the step that matplotlib chose
+    for x. The map keeps the ratio of its axes: the height of the figure
+    follows from the width of one column. The colour bar is placed by hand
+    next to the map, with its height. The files are cropped to what is
+    drawn, so that no label is cut: they can be a little narrower than the
+    column, and LaTeX scales them to it. The figure is closed once saved.
     """
     if paths:
         x, y, z = pes_map(solver, path_bounds(paths), rows=True)
     else:
         x, y, z = pes_map(solver)
     x0, x1, y0, y1 = x.min(), x.max(), y.min(), y.max()
+    dx, dy = max(-x0, 0.0), max(-y0, 0.0)  # translation of what is drawn
     width = COLUMN_WIDTH - LEFT - GAP - BAR - RIGHT
     height = width * (y1 - y0) / (x1 - x0)
     total = BOTTOM + height + TOP
@@ -271,26 +281,29 @@ def pes_figure(solver, png, pdf, paths=None, stamp=None, points_png=None):
                                height / total])
             cax = fig.add_axes([(LEFT + width + GAP) / COLUMN_WIDTH, BOTTOM / total,
                                 BAR / COLUMN_WIDTH, height / total])
-            filled = ax.contourf(x, y, z, LEVELS, cmap=COLOUR_MAP)
+            filled = ax.contourf(x + dx, y + dy, z, LEVELS, cmap=COLOUR_MAP)
             # As in the original figure: no white lines between the levels in the PDF.
             filled.set_edgecolor('face')
             filled.set_linewidth(1e-12)
             for name, path in (paths or {}).items():
                 style, colour, label = PATHS[name]
                 path = np.asarray(path)
-                ax.plot(path[:, 0], path[:, 1], style, color=colour, lw=1.3, label=label)
+                ax.plot(path[:, 0] + dx, path[:, 1] + dy, style, color=colour, lw=1.3,
+                        label=label)
             if paths:
                 _legend_above(ax)
             ax.set_aspect('equal')
-            ax.axis([x0, x1, y0, y1])
-            _label(ax, MAP_X_LABEL, MAP_Y_LABEL)
+            ax.axis([x0 + dx, x1 + dx, y0 + dy, y1 + dy])
+            _label(ax, MAP_X_LABEL, MAP_Y_LABEL, MAP_LABEL_SIZE)
+            # matplotlib fits more ticks on y than on an x as long: y takes the step of x.
+            ax.yaxis.set_major_locator(MultipleLocator(np.diff(ax.get_xticks())[0]))
             bar = fig.colorbar(filled, cax=cax)
-            bar.set_label(MAP_BAR_LABEL, rotation=270, labelpad=12, fontsize=TICK_SIZE)
+            bar.set_label(BAR_LABEL, rotation=270, labelpad=12, fontsize=MAP_BAR_LABEL_SIZE)
             bar.ax.tick_params(labelsize=TICK_SIZE)
             save_figure(fig, png, pdf, stamp)
             if points_png is not None:
                 dots = interpolated_positions(solver, (x0, x1, y0, y1))
-                ax.plot(dots[:, 0], dots[:, 1], 'o', color='black', mew=0,
+                ax.plot(dots[:, 0] + dx, dots[:, 1] + dy, 'o', color='black', mew=0,
                         ms=min(DOT_SIZE, DOT_SCALE / np.sqrt(max(len(dots), 1))))
                 _save_png(fig, points_png, stamp)
         finally:

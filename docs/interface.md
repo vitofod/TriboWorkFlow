@@ -413,11 +413,18 @@ as a PNG of 600 dpi and as a PDF (vector, for LaTeX).
    a square window centred on the minimum, 1.1 times as wide as the larger
    extent of the cell along x and y, so that at least one cell is shown in
    both directions, and drawn with the levels and colours of TribChem's figure
-   (40 levels, `RdYlBu_r`, the minimum of the window at zero). The figure is
-   laid out for one column of a two-column article: no title, a width of
-   8.5 cm, sans-serif text of 9 points (labels `x (Å)`, `y (Å)`) and 8 (ticks
-   and label of the colour bar), the colour bar as tall as the map and
-   labelled `energy above the minimum (J/m^2)` (not the adhesion energy),
+   (40 levels, `RdYlBu_r`, the minimum of the window at zero). The
+   coordinates drawn are translated so that the map starts at 0 along x and
+   y (the window around the minimum would start below 0), and the ticks have
+   the same step on both axes. The translation is for the layout only: the
+   axes of the map are those of the interpolation, whose minimum is at the
+   origin, moved by the lower bound of the window along x and y (half its
+   side, about 4.1 Å for Ni(111)/Ni(111)); the energies, the interpolation
+   and every value written are unchanged. The figure is laid out for one
+   column of a two-column article: no title, a width of 8.5 cm, sans-serif
+   text of 11 points (labels `x (Å)`, `y (Å)`), 10 (label of the colour bar)
+   and 8 (ticks), the colour bar as tall as the map and labelled
+   `ΔE (J/m^2)`, the energy above the minimum (not the adhesion energy),
    cropped to what is drawn; saved as a PNG of 600 dpi and as a PDF.
    TribChem's own figure (two cells from the origin, 7 x 7 inches, 300 dpi,
    with a title, the bar labelled E_adh) is not drawn.
@@ -668,12 +675,12 @@ whole path. The profiles are in `shear.output` (below).
 
 `<name>` is the name of the interface, as in the figure of `plotpes`. The
 figures are sized for one column of an article, as that one: 8.5 cm, text of
-8 and 9 points (sans-serif in the map, serif in the profiles), PNG of 600 dpi
-and PDF, no title.
+8 and 9 points in the profiles (serif), of 8, 10 and 11 points in the map
+(sans-serif, as in `plotpes`), PNG of 600 dpi and PDF, no title.
 
 | Column of a profile | Unit | Content |
 |---|---|---|
-| `x`, `y` | Å | position of the point in the plane of the interface |
+| `x`, `y` | Å | position of the point in the plane of the interface, in the coordinates of the interpolation (minimum of the PES at the origin); the axes of `mep_<name>` are these moved so that the map starts at 0 |
 | `lxy` | Å | length along the path from its first point |
 | `dvx`, `dvy` | J/m^2 per Å | derivatives of the PES along x and y |
 | `vz` | J/m^2 | integral of the force along the path, minimum at zero |

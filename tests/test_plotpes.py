@@ -404,7 +404,7 @@ def test_only_the_figure_of_the_positions_has_the_dots(interpolated_copy, monkey
     assert saved == [('a.png', 0), ('a.pdf', 0), ('a_points.png', 1)]
     try:
         (line,) = drawn[0].axes[0].lines
-        assert np.array_equal(np.column_stack(line.get_data()), dots)
+        np.testing.assert_allclose(np.column_stack(line.get_data()), dots - [bounds[0], bounds[2]])
         assert line.get_markersize() <= figures_module.DOT_SIZE
     finally:
         close(drawn[0])
@@ -413,19 +413,30 @@ def test_only_the_figure_of_the_positions_has_the_dots(interpolated_copy, monkey
     figures_module.pes_figure(solver, png, pdf)
     assert saved == [('a.png', 0), ('a.pdf', 0)]
     saved.clear()
-    figures_module.pes_figure(solver, png, pdf, paths={'x': np.array([[0.0, 0.0], [1.0, 0.0]])})
-    assert saved == [('a.png', 1), ('a.pdf', 1)]
-    for figure in drawn[1:]:
-        close(figure)
+    paths = {'x': np.array([[-1.0, 2.0], [1.0, 2.5]])}
+    x0, x1, y0, y1 = figures_module.path_bounds(paths)
+    try:
+        figures_module.pes_figure(solver, png, pdf, paths=paths)
+        assert saved == [('a.png', 1), ('a.pdf', 1)]
+        ax = drawn[-1].axes[0]
+        (line,) = ax.lines
+        assert y0 > 0
+        assert ax.get_xlim() == pytest.approx((0, x1 - x0))
+        assert ax.get_ylim() == pytest.approx((y0, y1))
+        np.testing.assert_allclose(np.column_stack(line.get_data()), paths['x'] - [x0, 0])
+    finally:
+        for figure in drawn[1:]:
+            close(figure)
 
 
 def test_the_figure_has_no_title_and_a_bar_as_tall_as_the_map(interpolated_copy, monkeypatch):
     import matplotlib.pyplot as plt
 
+    solver = solver_jm2(interpolated_copy)
+    x0, x1, y0, y1 = figures_module.window_bounds(solver.cell_2d)
     close, drawn = plt.close, []
     monkeypatch.setattr(plt, 'close', drawn.append)  # the figure stays open, to be looked at
-    figures_module.pes_figure(solver_jm2(interpolated_copy), interpolated_copy / 'a.png',
-                              interpolated_copy / 'a.pdf')
+    figures_module.pes_figure(solver, interpolated_copy / 'a.png', interpolated_copy / 'a.pdf')
     (fig,) = drawn
     try:
         ax, bar = fig.axes
@@ -433,13 +444,21 @@ def test_the_figure_has_no_title_and_a_bar_as_tall_as_the_map(interpolated_copy,
         mapped, barred = ax.get_position(), bar.get_position()
         assert barred.y0 == pytest.approx(mapped.y0, rel=1e-3)
         assert barred.y1 == pytest.approx(mapped.y1, rel=1e-3) and barred.x0 > mapped.x1
-        assert ax.xaxis.label.get_size() == ax.yaxis.label.get_size() == 9
-        assert bar.yaxis.label.get_size() == 8
+        assert ax.xaxis.label.get_size() == ax.yaxis.label.get_size() == 11
+        assert bar.yaxis.label.get_size() == 10
         assert (ax.get_xlabel(), ax.get_ylabel()) == ('x (Å)', 'y (Å)')
-        assert bar.get_ylabel() == r'energy above the minimum (J/m$^2$)'
-        assert {label.get_size() for label in ax.get_xticklabels() + bar.get_yticklabels()} == {8}
+        assert bar.get_ylabel() == r'$\Delta E$ (J/m$^2$)'
+        tick_labels = ax.get_xticklabels() + ax.get_yticklabels() + bar.get_yticklabels()
+        assert {label.get_size() for label in tick_labels} == {8}
         assert {label.get_fontfamily()[0] for label in ax.get_xticklabels()} == {'sans-serif'}
+        assert ax.get_xlim() == pytest.approx((0, x1 - x0))
+        assert ax.get_ylim() == pytest.approx((0, y1 - y0))
+        x_steps, y_steps = np.diff(ax.get_xticks()), np.diff(ax.get_yticks())
+        assert x_steps.size > 0 and y_steps.size > 0
+        np.testing.assert_allclose(x_steps, x_steps[0])
+        np.testing.assert_allclose(y_steps, x_steps[0])
         (filled,) = [c for c in ax.collections if hasattr(c, 'levels')]
+        assert filled.get_datalim(ax.transData).bounds == pytest.approx((0, 0, x1 - x0, y1 - y0))
         assert filled.cmap.name == 'RdYlBu_r'  # the colours of the original figure
     finally:
         close(fig)
