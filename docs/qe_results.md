@@ -54,10 +54,15 @@ atomate wrote them for VASP:
 | `output.density` | density of the final structure, g/cm³ |
 | `output.energy` | total energy, eV |
 | `output.energy_per_atom` | `output.energy` / `nsites`, eV |
-| `output.forces` | total force on every atom, eV/Å, as printed (fixed components included); only when printed |
 | `output.stress` | stress tensor, kbar, with the sign pw.x prints (the one of VASP); only when printed |
 | `output.total_magnetization` | total magnetization of the cell, Bohr magnetons, of the last SCF cycle; only for a spin-polarized (collinear) calculation |
 | `output.absolute_magnetization` | absolute magnetization of the cell, Bohr magnetons; likewise |
+
+The forces (`output.forces` of the documents of atomate) are not kept: no analysis of the
+workflow reads them, and they weigh on the records of large structures. A `relax` still needs
+them in the output, and `trajectory.extxyz` has them for each configuration. A record written
+before keeps its `output.forces`. In `system.json` the key `forces` stays, with the value `null`
+as for any result that a calculation does not give.
 
 - **Energy.** `Final energy` in a `relax`, the last `!    total energy` in
   a `scf`: the total energy of pw.x, smearing term included (`F = E − TS`),
@@ -146,8 +151,8 @@ ase gui systems/Cu111_Al111/pes/ontop_1-bridge_1/trajectory.extxyz
   as ASE applies the `move_mask` otherwise) and, when spin-polarized,
   `magmoms` (μB); no stress;
 - energies and forces are converted with the constants of QE, as the
-  results: the last frame of a converged relaxation has the energy and the
-  forces of the record. The output is read with ASE's `read_espresso_out`
+  results: the last frame of a converged relaxation has the energy of the
+  record. The output is read with ASE's `read_espresso_out`
   (as Xsorb reads its trajectories, `get_atoms_traj_from_calc`), whose
   CODATA 2006 values are converted back;
 - the file goes to `attempts/<n>/` with its attempt: a relaxation continued

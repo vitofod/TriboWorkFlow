@@ -47,10 +47,12 @@ structure of the previous one, with the constraints of ``structure_in.extxyz``.
 - ``steps``: steps of each optimizer and their sum, ``{'BFGSLineSearch': n, 'FIRE2': m,
   'total': n + m}``, null for a single point; ``fallback``: why ``FIRE2`` ran, ``'max_steps'``
   or ``'line_search_failed'``, null if it did not;
-- ``energy`` (eV), ``forces`` (eV/Å, on every atom, constraints not applied), ``stress`` (3x3,
-  eV/Å³ with the sign of ASE, null if the calculator has none), ``positions`` (Å), all of the
-  last structure; ``symbols`` and ``cell`` (Å) of the atoms, for the workflow to check them
-  against its input;
+- ``energy`` (eV), ``max_force`` (eV/Å, the largest norm of the force on an atom with the
+  constraints applied), ``stress`` (3x3, eV/Å³ with the sign of ASE, null if the calculator
+  has none), ``positions`` (Å), all of the last structure; ``symbols`` and ``cell`` (Å) of the
+  atoms, for the workflow to check them against its input. With ``record_forces`` true in
+  ``job.json`` (the checks of ``tests/hpc`` only), also ``forces`` (eV/Å, on every atom,
+  constraints not applied): the workflow does not need them;
 - ``observed``: versions of the libraries, device, path of the model as resolved and the
   SHA-256 of its file (``model_sha256``); for a calculator with heads (MACE), the heads of
   the model (``heads``) and the one used (``head``);
@@ -65,8 +67,9 @@ calculators (``calculator_heads``), and compares the value written, not the one 
 calculator kept: MACE replaces an unknown head with its last one, with a warning only.
 
 The relaxation keeps the cell fixed. It converges when the largest force on an atom, with the
-constraints applied (the forces the optimizer sees), is below ``fmax``; the forces recorded are
-those of the model, without constraints. Exit code 0 when ``result.json`` was written with
+constraints applied (the forces the optimizer sees), is below ``fmax``; ``max_force`` is that
+largest force, and the forces recorded, if asked, are those of the model, without constraints.
+Exit code 0 when ``result.json`` was written with
 ``ok`` true, 1 otherwise; a relaxation that did not converge is not an error.
 
 Notes
@@ -292,8 +295,24 @@ def relax(atoms, fmax, maxsteps, deadline, log, on_step):
     return {'geometry': geometry, 'stop_reason': stop_reason, 'steps': steps, 'fallback': fallback}
 
 
-def final_values(atoms):
-    """Energy, forces, stress and positions of the atoms, in the units of ASE.
+def final_values(atoms, record_forces=False):
+    """Energy, largest force, stress and positions of the atoms, in the units of ASE.
+
+    Parameters
+    ----------
+    atoms : ase.Atoms
+        With a calculator.
+    record_forces : bool, optional
+        Also give the forces on every atom, constraints not applied (eV/Å). Off by default:
+        the energy is what the workflow reads, and the forces of a large structure are most
+        of a result.
+
+    Returns
+    -------
+    dict
+        ``energy``, ``max_force`` (largest norm of the force on an atom with the constraints
+        applied, as the optimizers test it), ``stress`` (None if the calculator has none),
+        ``positions`` and, with ``record_forces``, ``forces``.
 
     Raises
     ------
@@ -306,12 +325,18 @@ def final_values(atoms):
         stress = atoms.get_stress(voigt=False)
     except NotImplementedError:
         stress = None
-    values = {'energy': energy, 'forces': forces, 'stress': stress, 'positions': atoms.get_positions()}
+    values = {'energy': energy, 'forces': forces, 'stress': stress,
+              'positions': atoms.get_positions()}
     for name, value in values.items():
         if value is not None and not np.isfinite(value).all():
             raise ValueError(f'non-finite {name}')
-    return {name: None if value is None else np.asarray(value).tolist()
-            for name, value in values.items()}
+    result = {'energy': float(energy),
+              'max_force': float(np.linalg.norm(atoms.get_forces(), axis=1).max()),
+              'stress': None if stress is None else np.asarray(stress).tolist(),
+              'positions': np.asarray(values['positions']).tolist()}
+    if record_forces:
+        result['forces'] = np.asarray(forces).tolist()
+    return result
 
 
 def version_of(package):
@@ -384,7 +409,7 @@ def run_job(job_path, calculator=None, started=None, device=None):
     else:
         with open(directory / LOG_FILE, 'w', encoding='utf-8') as log:
             result.update(relax(atoms, job['fmax'], job['maxsteps'], deadline, log, on_step))
-    result.update(final_values(atoms))
+    result.update(final_values(atoms, job.get('record_forces', False)))
     result.update(symbols=atoms.get_chemical_symbols(), cell=atoms.cell[:].tolist())
     result['elapsed'] = time.monotonic() - started
     versions = {'python': sys.version.split()[0], 'ase': ase.__version__,

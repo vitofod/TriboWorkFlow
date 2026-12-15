@@ -336,8 +336,8 @@ def test_results_are_in_the_frame_of_the_input(tmp_path, calculation, turn):
     output = parsed.results['output']
     assert output['energy'] == pytest.approx(energy, abs=1e-12)
     assert output['energy_per_atom'] == pytest.approx(energy / 12, abs=1e-12)
-    # forces on every atom, constraints off, in the frame of the input
-    assert np.array(output['forces']) == pytest.approx(forces, abs=1e-10)
+    # the forces are read to check the output but are not kept
+    assert 'forces' not in output
     assert np.abs(forces[:4, 2]).max() > 1e-3          # a locked component keeps its force
     # kbar, from the bar of LAMMPS, in the frame of the input
     assert np.array(output['stress']) == pytest.approx(pressure * 1E-3, abs=1e-9)
@@ -351,7 +351,7 @@ def test_results_have_the_keys_of_a_pw_output_and_the_site_properties_of_the_inp
     parsed = lammps_job.parse_result(tmp_path, 'relax', structure)
     assert set(parsed.results) == {'nsites', 'input', 'output'}
     assert set(parsed.results['output']) == {'structure', 'density', 'energy', 'energy_per_atom',
-                                             'forces', 'stress'}
+                                             'stress'}
     final = parsed.structure
     assert set(final.site_properties) == {'if_pos', 'interface_region'}   # magmom left out
     assert final.site_properties['interface_region'] == structure.site_properties['interface_region']

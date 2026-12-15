@@ -33,8 +33,8 @@ positions of the output. Its results are:
 
 Energy and forces are converted with the constants of QE
 (``results.RY_TO_EV``, ``results.BOHR_TO_ANGSTROM``), as the results of the
-record: the last frame of a relaxation that converged has the energy and the
-forces of the record. The stress is not written.
+record: the last frame of a relaxation that converged has the energy of the
+record. The stress is not written.
 
 Notes
 -----

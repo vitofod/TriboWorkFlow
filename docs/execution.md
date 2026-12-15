@@ -684,6 +684,14 @@ A ready step with `Step.manual_analysis` gets a group of jobs
 - `submitted.json`, as for every group, and `outcome.json`, written by the
   job at its end.
 
+The analyses use the CPU only, also in a run with an MLIP engine. The
+jobscript of `[execution]` is written for the calculations, and with an MLIP
+engine it asks for a GPU (and often a whole node): copied unchanged to an
+analysis, it would hold the GPUs of a node, which the analysis does not use, for
+as long as the analysis lasts. Give `[execution.analysis]` a jobscript of its
+own, with the processors and the memory the analysis needs and without a GPU
+or an exclusive node.
+
 The group asks for one job, submitted with the scheduler of `[execution]`;
 the logs of the job go in its folder. The step is then **running**, with the
 group in the key `job` of its state in `orchestrator.json`, and is followed

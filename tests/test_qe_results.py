@@ -307,7 +307,6 @@ def test_read_pw_values_names_the_file(tmp_path):
 
 # --- Results ---------------------------------------------------------------------------------
 
-EV_A = qe.RY_TO_EV / qe.BOHR_TO_ANGSTROM
 FREE, FIXED = [1, 1, 1], [0, 0, 0]
 
 
@@ -323,12 +322,11 @@ def test_results_of_a_scf():
     assert (p.parsing, p.reason) == ('ok', None)
     r = p.results
     assert list(r) == ['nsites', 'input', 'output']
-    assert list(r['output']) == ['structure', 'density', 'energy', 'energy_per_atom', 'forces',
-                                 'stress']
+    # The forces of the output are not kept in the results.
+    assert list(r['output']) == ['structure', 'density', 'energy', 'energy_per_atom', 'stress']
     assert r['nsites'] == 2
     assert r['output']['energy'] == -253.46613429 * qe.RY_TO_EV
     assert r['output']['energy_per_atom'] == r['output']['energy'] / 2
-    assert np.allclose(r['output']['forces'], np.array(FORCES) * EV_A, rtol=1e-15, atol=0)
     assert np.allclose(r['output']['stress'], np.array(STRESS) * qe.RY_KBAR, rtol=1e-15, atol=0)
     s_in = structure_in(s)
     given = Structure.from_dict(r['input']['structure'])

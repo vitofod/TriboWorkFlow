@@ -133,8 +133,9 @@ agree with the input. The results have the keys and the units of a pw.x output
 | `output.density` | density of the final structure, g/cm³ |
 | `output.energy` | potential energy of the model, eV |
 | `output.energy_per_atom` | `output.energy` / `nsites`, eV |
-| `output.forces` | force on every atom, eV/Å, without constraints |
 | `output.stress` | pressure tensor, kbar, with the sign of pw.x |
+
+The forces of `final.dump` are checked to be there but are not kept in the results.
 
 - **Stress.** LAMMPS prints the pressure tensor in bar, positive for a compressed
   cell, the sign of pw.x; `output.stress` is that tensor divided by 1000, rotated

@@ -77,9 +77,9 @@ without a warning. The device found is recorded in `observed`.
 - **Constraints** come from `structure_in.extxyz`: `ase.io.read` turns
   `move_mask` into `FixCartesian` for each atom, and a fixed atom does not
   move. A relaxation converges when the largest force on an atom **with the
-  constraints applied** (the forces the optimizer sees) is below `fmax`; the
-  forces recorded are those of the model, **without** constraints, on every
-  atom, as pw.x prints them.
+  constraints applied** (the forces the optimizer sees) is below `fmax`. That
+  largest force is recorded as `max_force`; the forces on every atom are not
+  (see below).
 - **Time**: the budget is checked between two steps, so a step in progress ends.
   The last structure is always on disk.
 
@@ -101,7 +101,8 @@ true and:
 | `stop_reason` | `completed` (converged, or a single point), `max_steps` or `max_seconds` |
 | `steps` | `{"BFGSLineSearch": n, "FIRE2": m, "total": n + m}`; `null` for a single point |
 | `fallback` | why `FIRE2` ran, `max_steps` or `line_search_failed`; `null` if it did not |
-| `energy`, `forces`, `stress`, `positions` | of the last structure, in the units of ASE: eV, eV/Å (no constraints applied), eV/Å³ with the sign of ASE (`null` if the calculator has no stress), Å |
+| `energy`, `max_force`, `stress`, `positions` | of the last structure, in the units of ASE: eV, eV/Å (the largest norm of the force on an atom, with the constraints applied, as the optimizer tests it), eV/Å³ with the sign of ASE (`null` if the calculator has no stress), Å |
+| `forces` | force on every atom, eV/Å, without constraints. Only with `"record_forces": true` in `job.json`, which only the checks of `tests/hpc` write: the workflow does not need the forces, and those of a large structure are most of a result |
 | `symbols`, `cell` | of the atoms, so that the workflow can check them against its input |
 | `observed` | `versions` (python, ase, the package of the model, torch), `device` (index and name of the GPU) and `model_path`, as found; `model_sha256`, the SHA-256 of the model file; for a calculator with heads (MACE), `heads` of the model and `head` used: with more than one head, `head` must be written in `kwargs` and be one of them, or the execution fails ([configuration.md](configuration.md)) |
 | `elapsed` | seconds |
@@ -144,8 +145,13 @@ with the reason. The results have the keys and the units of a pw.x output
 | `output.density` | density of the final structure, g/cm³ |
 | `output.energy` | energy, eV |
 | `output.energy_per_atom` | `output.energy` / `nsites`, eV |
-| `output.forces` | force on every atom, eV/Å, without constraints |
+| `output.max_force` | largest norm of the force on an atom, with the constraints applied, eV/Å; absent from a result written before the executor gave it |
 | `output.stress` | stress tensor, kbar, with the sign of pw.x; absent if the model has none |
+
+The forces on every atom are not kept (`output.forces` of the records of the
+workflow is `null` in `system.json`, the key of TribChem). A `result.json`
+written before, or by a check, that has `forces` gives them in the record
+as it always did.
 
 - **Stress.** ASE's stress is positive for a stretched cell; pw.x prints a
   positive stress for a compressed one. `output.stress` is minus ASE's, in kbar

@@ -136,7 +136,8 @@ PES_TYPE = 'energy'
 ID_KEYS = ('mid', 'formula', 'name', 'miller')
 # Results copied from the task document of each calculation, each to the key
 # of its last part below <name>.data.<point>.output; then the final and the
-# input structures. The keys that only VASP gave are copied as None.
+# input structures. The keys that only VASP gave are copied as None, and so is ``forces``: the
+# results of the calculations of the package do not keep them, the key stays in the entries.
 # To remove: transfer_data_from and transfer_data_to of GeneralTribchemWF
 # (wfcore.py:30-58), whose last parts are the same.
 TRANSFER_FROM = (('nsites',), ('output', 'density'), ('output', 'energy'),

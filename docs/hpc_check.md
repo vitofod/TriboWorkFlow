@@ -311,7 +311,13 @@ leaves out. The folder of each holds
 relaxation of pw.x (`if_pos`) and its forces when they act on that geometry,
 that is when the relaxation converged; pw.x prints the forces of its last SCF,
 which after the last step of a relaxation that did not converge are those of
-the geometry before.
+the geometry before. The forces are read from `output.pwo`: the records of
+the package no longer keep them (a record written before has them, and they
+are taken from it).
+
+The jobs of the cases (not those of a run) have `"record_forces": true`: their
+`result.json` has the forces of the MLIP on every atom, which the cases
+compare. A run of the workflow does not write them; it writes `max_force`.
 
 Then, in a job with one GPU (all the cases, or those named):
 
@@ -321,8 +327,12 @@ bash $R/<run>_check/run.sh <python of the environment of the MLIP> oom
 ```
 
 Each case writes `run.log` (the output of the executors) and `wall.txt`
-(its time) in its folder; `gpu_usage.csv` holds the samples of
-`nvidia-smi`, one per second. Copy the folder back and read it:
+(its start, its end and the exit status of its commands) in its folder;
+`gpu_usage.csv` holds the samples of `nvidia-smi`, one per second. A case run
+again first puts the `result.json`, `run.log` and `wall.txt` of the attempt
+before in `previous/<date>/` of the case: the report reads the last attempt
+only, so a command that fails (a status other than 0 is a `PROBLEM`) cannot
+pass on the results of an earlier one. Copy the folder back and read it:
 
 ```bash
 $MC report <copy of the folder>
@@ -331,7 +341,7 @@ $MC report <copy of the folder>
 | Topic | `ok` when |
 |---|---|
 | `<case>` | every calculation wrote a `result.json` that says it ended well; the calculations that failed with one error are counted together, with the last line of the error |
-| `environment` | the versions of the environment (those of `nvalchemi-toolkit-ops` and `warp-lang` are shown, not pinned), one device of CUDA, `torch.float64` with TorchSim and `default_dtype = "float64"` for ASE (else `PROBLEM`: the tolerances hold in double precision), one file of the model; one SHA-256 of the model file in every calculation, and of the file of the tables of D3 in those with D3 (two are a `PROBLEM`); one head, the same with ASE and TorchSim, and the one written in `kwargs` of `[mlip]` when one is written (another is a `PROBLEM`) |
+| `environment` | the versions of the environment (those of `nvalchemi-toolkit-ops` and `warp-lang` are shown, not pinned: the runs of the check were made with 0.4.1 and 1.20.1, and the check accepts another version, so a different one is not a `PROBLEM` but not what was proven either; see [mlip_torchsim.md](mlip_torchsim.md)), one device of CUDA, `torch.float64` with TorchSim and `default_dtype = "float64"` for ASE (else `PROBLEM`: the tolerances hold in double precision), one file of the model; one SHA-256 of the model file in every calculation, and of the file of the tables of D3 in those with D3 (two are a `PROBLEM`); one head, the same with ASE and TorchSim, and the one written in `kwargs` of `[mlip]` when one is written (another is a `PROBLEM`) |
 | `gpu` | the GPU was used (utilization above zero); a `note` if the job sees more than one |
 | `sp TorchSim/ASE`, `sp batch/sequence` | energy within 1e-6 eV, forces within 1e-5 eV/Å, stress within 1e-6 eV/Å³; `not observed` when a stress is missing on one side |
 | `times` | always: the times of the batches against one at a time, and the calls of the model |
@@ -406,12 +416,22 @@ difference and the tolerance:
 | adhesion energy of each site and kind | 20 % |
 | distance between the slabs at the minimum of the PPES (fit `uber`) | 0.2 Å |
 | depth of the PPES (`g` of the fit, per area of the interface) | 20 % |
+| shear strength along each path | 30 % |
 
 The two PPES values come from the fit `uber` of the entry. A run made with
 `fit = "none"` has no fit in its entry: the check fits the energies kept in it
 (`ppes_ev`) in the same way, so that both runs are read alike. A PPES without
-its energies leaves the comparison incomplete.
-| shear strength along each path | 30 % |
+its energies, or with fewer than three at a shift of zero or more (the fit has
+three parameters), leaves the comparison incomplete.
+
+A shear strength along a path whose string stopped at `nstepmax` without
+reaching `tol` (the `tol` of the entry above the one of `[interface.shear.mep]`
+in the `config.toml` of its run, the default if not written; the check trusts
+that file, as it trusts it for the engine of each run, and does not know of a
+change made to it after the run) is shown with
+`string not converged in pw.x` or `in MLIP` in its name and has no tolerance
+verdict: the entry is written like a converged one, and a `yes` would rest on a
+path that is not a minimum one. It counts as missing.
 
 A relative difference against a reference of 0 is 0 when both values are 0,
 infinite otherwise. Then, `reported` without a tolerance, the shape: the
@@ -425,8 +445,10 @@ The last line says whether the model is sufficient for the interface:
 `yes` when every indicator is within its tolerance, `no` with those outside
 (exit status 0 in both cases), `incomplete` with those missing (exit status
 2): on one side, e.g. a PPES without its energies, a site or a path of one
-run only, or on both, e.g. two runs without `adhesion`, `ppes` or the shear
-strength. The forces are not compared here: see the case `qe_geometries`
+run only, a shear strength of a string that did not converge, or on both,
+e.g. two runs without `adhesion`, `ppes` or the shear strength. When some are
+outside and some missing, it is `no`: it says the outside ones, then the
+missing. The forces are not compared here: see the case `qe_geometries`
 above.
 
 Before the forces, a note tells when the calculations of pw.x that an

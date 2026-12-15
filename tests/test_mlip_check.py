@@ -5,7 +5,9 @@
 
 import copy
 import json
+import os
 import shutil
+import subprocess
 from pathlib import Path
 
 import numpy as np
@@ -259,6 +261,40 @@ def test_report_preserves_the_head_mismatch_if_another_observation_is_missing(ob
     assert check.outcome(rep.findings)[1] == 1
 
 
+def test_run_sh_puts_the_earlier_attempt_aside_and_writes_the_exit_status(prepared_check, tmp_path):
+    out, plan = prepared_check
+    fake = tmp_path / 'python'
+    fake.write_text('#!/bin/bash\n[ -n "${FAKE_FAIL:-}" ] && exit 3\n'
+                    'for d in */; do [ "$d" = previous/ ] || echo "{}" > "$d/result.json"; done\n')
+    fake.chmod(0o755)
+    case, names = out / 'sp_batch', plan['cases']['sp_batch']
+
+    def run_sh(**environment):
+        subprocess.run(['bash', str(out / 'run.sh'), str(fake), 'sp_batch'], check=True,
+                       capture_output=True, env={**os.environ, **environment})
+
+    run_sh()
+    assert (case / 'wall.txt').read_text().split()[2] == '0'
+    assert all((case / name / 'result.json').is_file() for name in names)
+    run_sh(FAKE_FAIL='1')
+    assert (case / 'wall.txt').read_text().split()[2] == '3'
+    # Nothing of the first attempt is left where the report reads: it is in previous/.
+    assert not any((case / name / 'result.json').exists() for name in names)
+    (earlier,) = (case / 'previous').iterdir()
+    assert all((earlier / name / 'result.json').is_file() for name in names)
+    assert (earlier / 'wall.txt').is_file()
+
+
+@pytest.mark.parametrize('status, outcome', [('0', ('PASS', 0)), ('3', ('FAIL', 1))])
+def test_report_fails_when_a_command_of_run_sh_ended_with_an_error(observed_check, status, outcome):
+    out, _ = observed_check
+    (out / 'sp_batch' / 'wall.txt').write_text(f'2.0 6.0 {status}\n', encoding='utf-8')
+    rep = check.make_report(out)
+    assert check.outcome(rep.findings) == outcome
+    assert any(verdict == 'PROBLEM' and 'status 3' in detail
+               for verdict, _, detail in rep.findings.items) == (status == '3')
+
+
 def test_report_reads_the_evidence_without_changing_it(observed_check, capsys):
     out, _ = observed_check
     before = tree(out)
@@ -373,17 +409,18 @@ def interface_document(symbol='Ni', zero_first_ppes=False):
             'shearstr': {'along_x': {'shear_strength_GPa': 5.0}}}
 
 
-def write_run(root, engine, document):
+def write_run(root, engine, document, config=''):
     system = root / 'systems' / 'sample'
     system.mkdir(parents=True)
-    (root / 'config.toml').write_text(f'[interface]\nengine = "{engine}"\n', encoding='utf-8')
+    (root / 'config.toml').write_text(f'[interface]\nengine = "{engine}"\n{config}',
+                                      encoding='utf-8')
     dump(system / 'system.json', {'document': document})
     return str(root)
 
 
-def compare_runs(tmp_path, qe, mlip):
+def compare_runs(tmp_path, qe, mlip, mlip_config=''):
     return check.main(['compare', write_run(tmp_path / 'qe', 'qe', qe),
-                       write_run(tmp_path / 'mlip', 'mlip-torchsim', mlip)])
+                       write_run(tmp_path / 'mlip', 'mlip-torchsim', mlip, mlip_config)])
 
 
 @pytest.mark.parametrize('bad_adhesion', [False, True])
@@ -429,6 +466,47 @@ def test_compare_does_not_certify_a_ppes_without_its_energies(tmp_path, capsys):
     del mlip['ppes']['regular']['energy']['min_site']['ppes_ev']
     assert compare_runs(tmp_path, qe, mlip) == 2
     assert 'incomplete, missing: ppes' in capsys.readouterr().out
+
+
+def test_compare_does_not_certify_a_ppes_with_fewer_than_three_points_to_fit(tmp_path, capsys):
+    # The UBER fit has three parameters: two points at a shift of zero or more cannot give it.
+    qe = interface_document()
+    mlip = copy.deepcopy(qe)
+    mlip['ppes']['regular']['energy']['min_site']['ppes_ev'] = [[-0.5, -1.0], [0.0, -2.0],
+                                                               [0.3, -1.5]]
+    assert check.ppes_minimum(mlip, 'regular', 'min_site') is None
+    assert compare_runs(tmp_path, qe, mlip) == 2
+    assert 'incomplete, missing: ppes' in capsys.readouterr().out
+
+
+def test_compare_does_not_certify_a_shear_string_that_stopped_at_nstepmax(tmp_path, capsys):
+    # The entry of a string that stopped at nstepmax is written like a converged one: only its
+    # tol, above the one the run asked (1e-8 unless written), tells.
+    qe = interface_document()
+    mlip = copy.deepcopy(qe)
+    mlip['shearstr']['along_x'].update(nstep=99998, tol=3e-6)
+    assert compare_runs(tmp_path, qe, mlip) == 2
+    last = capsys.readouterr().out.splitlines()[-1]
+    assert 'incomplete, missing: shear strength along_x (GPa), string not converged in MLIP' in last
+
+
+def test_compare_reads_the_tol_that_the_run_asked_for_the_string(tmp_path, capsys):
+    qe = interface_document()
+    mlip = copy.deepcopy(qe)
+    mlip['shearstr']['along_x'].update(nstep=99998, tol=3e-6)
+    assert compare_runs(tmp_path, qe, mlip, '[interface.shear.mep]\ntol = 1e-5\n') == 0
+    assert capsys.readouterr().out.splitlines()[-1].endswith(': yes')
+
+
+def test_a_value_outside_its_tolerance_comes_before_a_string_that_did_not_converge(
+        tmp_path, capsys):
+    qe = interface_document()
+    mlip = copy.deepcopy(qe)
+    mlip['shearstr']['along_x'].update(nstep=99998, tol=3e-6)
+    mlip['adhesion']['regular']['min_site']['adhesion_energy_jm2'] = -5.0
+    assert compare_runs(tmp_path, qe, mlip) == 0
+    last = capsys.readouterr().out.splitlines()[-1]
+    assert 'no, outside: adhesion regular min_site (J/m^2); missing: shear strength along_x' in last
 
 
 @pytest.mark.parametrize('topic', ['adhesion', 'ppes', 'shearstr'])
@@ -708,6 +786,26 @@ def test_f1_does_not_pair_qe_forces_with_a_different_final_structure(qe_source):
     except check.RunError:
         return
     assert references.get('pes__site_a', {}).get('forces') is None
+
+
+def test_the_forces_of_pwx_come_from_its_output_when_the_record_does_not_keep_them(tmp_path):
+    from triboworkflow.engines.qe.results import BOHR_TO_ANGSTROM, RY_TO_EV
+
+    forces = ((0.001, -0.002, 0.003), (-0.001, 0.002, -0.003))
+    s = pwo_helpers.structure()
+    (tmp_path / 'output.pwo').write_text(pwo_helpers.pw_output(s, 'scf', forces=forces),
+                                         encoding='utf-8')
+    record = {'results': {'output': {}}}
+    assert np.allclose(check.pwx_forces(tmp_path, record),
+                       np.asarray(forces) * (RY_TO_EV / BOHR_TO_ANGSTROM), rtol=1e-12)
+    # A record written before the package stopped keeping them has them: they are used.
+    record['results']['output']['forces'] = [[1.0, 2.0, 3.0]] * 2
+    assert check.pwx_forces(tmp_path, record) == [[1.0, 2.0, 3.0]] * 2
+    # pw.x did not print them (no tprnfor), or there is no output.
+    (tmp_path / 'output.pwo').write_text(pwo_helpers.pw_output(s, 'scf'), encoding='utf-8')
+    assert check.pwx_forces(tmp_path, {'results': {'output': {}}}) is None
+    (tmp_path / 'output.pwo').unlink()
+    assert check.pwx_forces(tmp_path, {'results': {'output': {}}}) is None
 
 
 def test_f1_does_not_compare_forces_from_a_different_periodic_cell(optional_diagnostic, capsys):

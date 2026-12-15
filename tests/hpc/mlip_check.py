@@ -43,9 +43,10 @@ the Python of the environment of the MLIP. Nothing of ``RUN`` is changed.
     relaxation converged), the forces of pw.x.
 
 ``--copies N`` repeats each single point and relaxation N times, to time more calculations.
-``run.sh`` runs the cases asked (all by default), writes the time of each in ``wall.txt`` and
-the output of the executors in ``run.log``, and samples the GPU with ``nvidia-smi`` in
-``gpu_usage.csv``.
+``run.sh`` runs the cases asked (all by default), writes the time of each and the exit status of
+its commands in ``wall.txt`` and the output of the executors in ``run.log``, and samples the GPU
+with ``nvidia-smi`` in ``gpu_usage.csv``. A case run again first puts the results, the log and
+the time of its earlier attempt in ``previous/<date>/``: the report reads only the last attempt.
 
 ``report`` reads ``OUT`` and gives a verdict per topic, as ``qe_check.py report`` does:
 ``ok``, ``note``, ``not observed`` or ``PROBLEM``. Topics: the environment (versions, device,
@@ -213,11 +214,28 @@ def write_case(out, case, calcs, mlip, max_active=None, batch=True):
 
 
 def batch_job(job, maxsteps=None):
-    """``job.json`` of TorchSim from ``input.json``: no time limit, ``maxsteps`` if given."""
-    job = dict(job, max_seconds=None)
+    """``job.json`` of TorchSim from ``input.json``: no time limit, ``maxsteps`` if given, the
+    forces recorded (the checks compare them; the workflow does not keep them)."""
+    job = dict(job, max_seconds=None, record_forces=True)
     if maxsteps is not None:
         job['maxsteps'] = maxsteps
     return job
+
+
+def pwx_forces(calculation, record):
+    """Forces of pw.x of the last SCF cycle of a calculation, in eV/angstrom, or None.
+
+    From the record when it has them (written before the package stopped keeping them),
+    else from ``output.pwo``.
+    """
+    from triboworkflow.engines.qe.results import BOHR_TO_ANGSTROM, RY_TO_EV, read_pw_values
+
+    forces = record['results']['output'].get('forces')
+    if forces is None and (calculation / 'output.pwo').is_file():
+        found = read_pw_values(calculation / 'output.pwo', 'scf').forces
+        forces = None if found is None else (np.asarray(found)
+                                             * (RY_TO_EV / BOHR_TO_ANGSTROM)).tolist()
+    return forces
 
 
 def qe_geometry_calcs(qe_run, mlip_document, job):
@@ -285,7 +303,7 @@ def qe_geometry_calcs(qe_run, mlip_document, job):
                                f'record.json ({mismatch})')
                 continue
             symbols = geometry_of(final)[1]
-            forces = record['results']['output'].get('forces')
+            forces = pwx_forces(directory, record)
             geometry = record['status']['geometry']
             # pw.x prints the forces of its last SCF: on the final geometry only when the
             # optimizer converged there, else on the geometry before the last step.
@@ -330,15 +348,24 @@ if command -v nvidia-smi > /dev/null; then
 fi
 for case in "${{CASES[@]}}"; do
     cd "$HERE/$case" || exit 1
+    # What an earlier attempt of the case left (results, log, time) is put aside: the report
+    # reads only what this attempt writes, so a command that fails cannot pass on old results.
+    earlier=previous/$(date +%Y%m%dT%H%M%S)
+    for file in {LOG_FILE} {WALL_FILE} */{RESULT_FILE}; do
+        if [ -f "$file" ]; then
+            mkdir -p "$earlier/$(dirname "$file")" && mv "$file" "$earlier/$file"
+        fi
+    done
     start=$(date +%s.%N)
+    status=0
     if [ "$case" = sp_ase ]; then
         for job in */job.json; do
-            (cd "$(dirname "$job")" && $PY -I {ase_run} job.json) >> {LOG_FILE} 2>&1
+            (cd "$(dirname "$job")" && $PY -I {ase_run} job.json) >> {LOG_FILE} 2>&1 || status=$?
         done
     else
-        $PY -I {torchsim_run} {torchsim_job.BATCH_FILE} >> {LOG_FILE} 2>&1
+        $PY -I {torchsim_run} {torchsim_job.BATCH_FILE} >> {LOG_FILE} 2>&1 || status=$?
     fi
-    echo "$start $(date +%s.%N)" > {WALL_FILE}
+    echo "$start $(date +%s.%N) $status" > {WALL_FILE}
 done
 [ -n "$SAMPLER" ] && kill "$SAMPLER"
 exit 0
@@ -369,7 +396,7 @@ def prepare(args):
                 for label, job, text in calcs for k in range(args.copies)]
 
     names = {}
-    ase_reference = ase_job.job_of('scf', mlip)
+    ase_reference = dict(ase_job.job_of('scf', mlip), record_forces=True)
     names['sp_ase'] = write_case(out, 'sp_ase', [(name, dict(ase_reference), text)
                                                  for name, _, text in copies(single)],
                                  mlip, batch=False)
@@ -446,8 +473,15 @@ class CheckReport:
         path = self.out / case / WALL_FILE
         if not path.is_file():
             return None
-        start, end = (float(x) for x in path.read_text().split())
+        start, end = (float(x) for x in path.read_text().split()[:2])
         return end - start
+
+    def exit_status(self, case):
+        """Exit status of the commands of the case, from ``wall.txt``; None if the file has
+        none (written by an earlier version of ``run.sh``)."""
+        path = self.out / case / WALL_FILE
+        fields = path.read_text().split() if path.is_file() else []
+        return int(fields[2]) if len(fields) > 2 else None
 
     def good(self, case):
         """The results of the calculations of a case that ended well."""
@@ -473,6 +507,9 @@ def check_failures(rep):
         if not rep.ran(case):
             rep.findings.add('not observed', case, 'not run (no wall.txt)')
             continue
+        if rep.exit_status(case):
+            rep.findings.add('PROBLEM', case, f'a command of run.sh ended with status '
+                             f'{rep.exit_status(case)} (see {LOG_FILE})')
         missing = [name for name, result in results.items() if result is None]
         failed = {name: result['error'] for name, result in results.items()
                   if result is not None and not result['ok']}
@@ -909,6 +946,15 @@ def read_run(run):
     return engine, document, found[0].parent
 
 
+def shear_tolerance(run):
+    """``tol`` of the string method of a run (``[interface.shear.mep]``), the default if unset."""
+    from triboworkflow.core.settings.schema import SHEAR_MEP
+
+    with open(Path(run).resolve() / 'config.toml', 'rb') as stream:
+        mep = tomllib.load(stream).get('interface', {}).get('shear', {}).get('mep', {})
+    return float(mep.get('tol', SHEAR_MEP['tol']))
+
+
 def interface_mismatch(first, second):
     """Why the initial interfaces of two documents are not one, or None when they are.
 
@@ -1072,6 +1118,8 @@ def ppes_minimum(document, kind, site):
     # here g is the one written, if there is one, and only s0 is taken from the fit.
     data = np.array(values['ppes_ev'], dtype=float)
     data = data[data[:, 0] >= 0.0, :]
+    if len(data) < 3:  # the UBER fit has three parameters: the indicator is missing
+        return None
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
         popt, _ = PPES(data).fit(method='uber', p0=[-min(data[:, 1]), 0.75, 0])
@@ -1083,13 +1131,18 @@ def ppes_minimum(document, kind, site):
         Converter.eV_to_Jm2(g, area * 1e-20)
 
 
-def indicators(qe, mlip):
+def indicators(qe, mlip, shear_tols=(None, None)):
     """Rows of the comparison of two documents of one interface.
 
     Each row is ``(indicator, pw.x, MLIP, |difference|, relative difference, tolerance,
     within)``. ``within`` is True or False, or None when a value is missing; the rows whose
     tolerance is ``REPORTED`` are shown only and have no ``within``. Every key of either
     document (kind, site, path) gives a row, so that one missing on a side is seen.
+
+    ``shear_tols`` are the ``tol`` of the string method that each run asked (pw.x, MLIP). The
+    shear strength along a path whose string stopped at ``nstepmax`` without reaching it is
+    shown but has no ``within``: the entry is written like a converged one (see the notes of the
+    step ``shear``), so a verdict of ``yes`` would rest on a path that is not a minimum one.
     """
     rows = []
 
@@ -1143,6 +1196,12 @@ def indicators(qe, mlip):
                _get(qe, 'shearstr', path, 'shear_strength_GPa'),
                _get(mlip, 'shearstr', path, 'shear_strength_GPa'),
                QE_TOLERANCES['shear_strength'])
+        stopped = [side for side, document, asked in (('pw.x', qe, shear_tols[0]),
+                                                       ('MLIP', mlip, shear_tols[1]))
+                   if asked is not None and (_get(document, 'shearstr', path, 'tol') or 0) > asked]
+        if stopped:
+            name, *shown, _ = rows[-1]
+            rows[-1] = (f'{name}, string not converged in {" and ".join(stopped)}', *shown, None)
     if not paths:
         number('shear strength (GPa)', None, None, QE_TOLERANCES['shear_strength'])
     # The shape, without a tolerance: each engine with respect to the lowest of its own curve.
@@ -1250,7 +1309,7 @@ def compare(args):
         raise RunError(f'the two runs do not have the same high-symmetry positions ({mismatch}): '
                        'analyse the older run again with this version of the package (match and '
                        'the steps after it)')
-    rows = indicators(qe, mlip)
+    rows = indicators(qe, mlip, (shear_tolerance(args.qe_run), shear_tolerance(args.mlip_run)))
     print(f'pw.x {Path(args.qe_run).resolve()}\nMLIP {Path(args.mlip_run).resolve()}\n')
     width = max(len(row[0]) for row in rows)
     print(f'  {"indicator":<{width}}  {"pw.x":>12}  {"MLIP":>12}  {"|difference|":>12}  '

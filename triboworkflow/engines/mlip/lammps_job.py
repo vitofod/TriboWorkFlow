@@ -38,7 +38,7 @@ the ``run 0`` alone. The cell is fixed, as in every relaxation of the workflow.
 The relaxation stops when the largest force on an atom, with the constraints applied (the forces
 the minimizer sees), is below ``fmax``: ``min_modify norm max`` makes the tolerance of
 ``minimize`` a limit on the force of one atom, as ``fmax`` of ASE is, and not on the norm of the
-forces of all the atoms. The forces recorded are those of the model, without constraints.
+forces of all the atoms. The results do not keep the forces.
 
 States of the record: a LAMMPS that ended has ``process = 'ended'`` and, like any model without
 an SCF cycle, ``scf = 'n/a'``. ``geometry`` and ``stop_reason`` follow the criterion with which
@@ -541,10 +541,10 @@ def parse_result(directory, calculation, structure):
         input (number of atoms, their types, and for a single point the positions); None when
         there is nothing to read. The results have the keys ``nsites``, ``input.structure``,
         ``output.structure`` (site properties of the input but ``magmom``), ``output.density``
-        (g/cm^3), ``output.energy`` and ``output.energy_per_atom`` (eV), ``output.forces``
-        (eV/angstrom, on every atom, as the model gives them, constraints off) and
-        ``output.stress`` (kbar, sign of pw.x). Positions, forces and stress are in the frame of
-        the input structure; the positions are the images nearest to the input ones.
+        (g/cm^3), ``output.energy`` and ``output.energy_per_atom`` (eV) and ``output.stress``
+        (kbar, sign of pw.x). The forces of the output are checked to be there but not kept.
+        Positions and stress are in the frame of the input structure; the positions are the
+        images nearest to the input ones.
     """
     try:
         status = lammps_status(directory, calculation)
@@ -562,12 +562,11 @@ def parse_result(directory, calculation, structure):
                                     'structure')
     except LammpsOutputError as error:
         return Parsed('failed', reason=str(error))
-    forces = prism.vector_to_ase(np.column_stack([frame['fx'], frame['fy'], frame['fz']]))
     final = _final_structure(structure, structure.cart_coords if calculation == 'scf'
                              else positions)
     nsites = len(structure)
     output = {'structure': final.as_dict(), 'density': float(final.density), 'energy': energy,
-              'energy_per_atom': energy / nsites, 'forces': forces.tolist(),
+              'energy_per_atom': energy / nsites,
               'stress': (prism.tensor2_to_ase(pressure) * BAR_TO_KBAR).tolist()}
     results = {'nsites': nsites, 'input': {'structure': structure.as_dict()}, 'output': output}
     return Parsed('ok', results=jsanitize(results, strict=False), structure=final,

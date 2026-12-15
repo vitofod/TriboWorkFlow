@@ -50,10 +50,13 @@ def checkpoint(tmp_path, monkeypatch):
     return path
 
 
-def make_job(directory, structure, calculation='scf', max_seconds=None, **settings):
+def make_job(directory, structure, calculation='scf', max_seconds=None, record_forces=False,
+             **settings):
     directory.mkdir()
     (directory / ase_run.STRUCTURE_FILE).write_text(extxyz_text(structure), encoding='utf-8')
     job = torchsim_job.job_of(calculation, model(**settings), max_seconds)
+    if record_forces:
+        job['record_forces'] = True
     return torchsim_job.write_job(directory, job)
 
 
@@ -197,7 +200,7 @@ def run_jobs(runner, paths, backend, max_active=None, started=None):
 
 def test_single_points_keep_results_and_raw_forces_per_calculation(tmp_path, runner):
     structures = [slab(if_pos=MOVE_MASK, seed=seed) for seed in (2, 5, 9)]
-    paths = [make_job(tmp_path / str(index), structure)
+    paths = [make_job(tmp_path / str(index), structure, record_forces=True)
              for index, structure in enumerate(structures)]
     scheduler, results = run_jobs(runner, paths, emt_backend())
     assert list(scheduler.batch_log) == [(runner.MODEL_NAME, 3, 36)]
@@ -329,7 +332,8 @@ def test_oom_reduces_the_limit_and_honors_the_backend_error_boundary(
         tmp_path, runner, monkeypatch, singleton_fails):
     from atombatch import FunctionBackend
 
-    paths = [make_job(tmp_path / str(seed), slab(seed=seed)) for seed in (1, 2)]
+    paths = [make_job(tmp_path / str(seed), slab(seed=seed), record_forces=True)
+             for seed in (1, 2)]
     reference = emt_backend()
     released = []
     call_sizes = []

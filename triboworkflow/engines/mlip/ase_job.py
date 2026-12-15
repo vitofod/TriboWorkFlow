@@ -63,7 +63,11 @@ EV_PER_A3_TO_KBAR = 1602.176634
 _TOLERANCE = 1E-6
 
 # Keys of a result.json of an executor that ended well (see ``ase_run``).
-_REQUIRED = ('calculation', 'geometry', 'stop_reason', 'steps', 'fallback', 'energy', 'forces',
+#
+# ``forces`` and ``max_force`` are not required: a result written before the executor stopped
+# recording the forces has the first and not the second, and one written for the workflow has
+# the second and not the first.
+_REQUIRED = ('calculation', 'geometry', 'stop_reason', 'steps', 'fallback', 'energy',
              'stress', 'positions', 'symbols', 'cell', 'observed')
 
 
@@ -245,7 +249,7 @@ def _check_agreement(result, calculation, structure):
         raise AseResultError(f'the result is of a {result["calculation"]!r} calculation, not '
                              f'{calculation!r}')
     symbols = [site.specie.symbol for site in structure]
-    if len(result['positions']) != len(structure) or len(result['forces']) != len(structure):
+    if {len(result[key]) for key in ('positions', 'forces') if key in result} != {len(structure)}:
         raise AseResultError(f'the result has {len(result["positions"])} atoms, the input '
                              f'structure {len(structure)}')
     if result['symbols'] != symbols:
@@ -289,9 +293,11 @@ def parse_result(directory, calculation, structure):
         positions); None when there is nothing to read. The results have the keys ``nsites``,
         ``input.structure``, ``output.structure`` (site properties of the input but
         ``magmom``), ``output.density`` (g/cm^3), ``output.energy`` and
-        ``output.energy_per_atom`` (eV), ``output.forces`` (eV/angstrom, on every atom, as the
-        model gives them, constraints not applied) and ``output.stress`` (kbar, sign of pw.x;
-        absent if the model has no stress).
+        ``output.energy_per_atom`` (eV), ``output.max_force`` (eV/angstrom, the largest norm of
+        the force on an atom with the constraints applied; absent from a result written before
+        the executor gave it), ``output.forces`` (eV/angstrom, on every atom, as the model gives
+        them, constraints not applied; only when the result has them) and ``output.stress``
+        (kbar, sign of pw.x; absent if the model has no stress).
     """
     try:
         result = read_result(directory)
@@ -305,8 +311,12 @@ def parse_result(directory, calculation, structure):
     final = _final_structure(structure, positions)
     nsites = len(structure)
     output = {'structure': final.as_dict(), 'density': float(final.density),
-              'energy': result['energy'], 'energy_per_atom': result['energy'] / nsites,
-              'forces': result['forces']}
+              'energy': result['energy'], 'energy_per_atom': result['energy'] / nsites}
+    # The forces only if the result has them: a result written before they were left out gives
+    # the record it always gave, and the checks that ask for them have them.
+    for key in ('max_force', 'forces'):
+        if key in result:
+            output[key] = result[key]
     if result['stress'] is not None:
         output['stress'] = stress_to_kbar(result['stress'])
     results = {'nsites': nsites, 'input': {'structure': structure.as_dict()}, 'output': output}

@@ -23,8 +23,6 @@ Key                                Value
 ``output.density``                 density of the final structure, in g/cm^3
 ``output.energy``                  total energy, in eV
 ``output.energy_per_atom``         ``output.energy`` divided by ``nsites``, in eV
-``output.forces``                  total force on every atom, in eV/angstrom; only when
-                                   printed
 ``output.stress``                  stress tensor, in kbar, with the sign pw.x prints; only
                                    when printed
 ``output.total_magnetization``     total magnetization of the cell, in Bohr magnetons; only
@@ -36,6 +34,11 @@ Key                                Value
 The two magnetizations are not keys of atomate's documents: the vendored code
 does not read them. The analyses of the interface compare them among the
 calculations they combine (``workflows.interface.magnetization``).
+
+The forces (``output.forces`` in atomate's documents) are not kept: no analysis reads
+them and they weigh on the records of large structures. A ``relax`` still needs them in
+the output (its last cycle must print them), and ``trajectory`` keeps them for each
+configuration. A record written before this keeps its ``output.forces``.
 
 The energy is ``Final energy`` in a ``relax``, the last ``!    total
 energy`` in a ``scf``: the total energy pw.x prints, smearing term included,
@@ -788,8 +791,6 @@ def results_of(values, structure):
     nsites = len(structure)
     output = {'structure': final.as_dict(), 'density': float(final.density), 'energy': energy,
               'energy_per_atom': energy / nsites}
-    if values.forces is not None:
-        output['forces'] = (np.asarray(values.forces) * (RY_TO_EV / BOHR_TO_ANGSTROM)).tolist()
     if values.stress is not None:
         output['stress'] = (np.asarray(values.stress) * RY_KBAR).tolist()
     for key in ('total_magnetization', 'absolute_magnetization'):

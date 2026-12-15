@@ -697,13 +697,17 @@ written with the entries, in the same save: a step without them is not done.
 without its displacement falling below `tol` is written like one that
 converged, and the step is done: nothing in the entries says it, except that
 `nstep` is `nstepmax - 1` and `tol` is larger than the `tol` of the settings.
-The analysis tells it in a warning of the log (`strings not converged: ...`)
-and in a `# Warning` line of `shear.output`, with the steps done and the
-displacement reached by each string. A string that does not converge, with the
+The analysis tells it in a warning of the log (`string x: not converged, ...`),
+written as soon as that string ends, so that a job stopped on a later string
+(by its walltime, for one) has told it, and in a `# Warning` line of
+`shear.output`, with the steps done and the displacement reached by each
+string. A string that does not converge, with the
 recommended `nstepmax` (99999), usually has a PES that is not smooth: look at
 the energies of the points (for a spin-polarized interface, at the
 magnetizations of the calculations, which `pes` and `pes_scf` warn about)
-before asking for more steps. In particular when `nstepmax` or `tol` are not
+before asking for more steps or a longer walltime: a job that reaches its
+walltime twice on the shear is more likely to have such a PES than to need more
+time. In particular when `nstepmax` or `tol` are not
 the recommended values, compare `nstep` and `tol` of the entries with the
 settings before trusting a shear strength (*Cost*: on the Cu/Cu, stopping at
 3000 steps changed the shear strengths by about 1e-3).
@@ -911,7 +915,7 @@ calculations at fault and writes nothing. Then it writes, with `<type>` the
 
 | Entry of `system.json` | Content |
 |---|---|
-| `data.<label>` (`data.short.<label>` with `short`) | the results of each calculation: `nsites`, `density` (g/cm^3), `energy` and `energy_per_atom` (eV, the total energy of pw.x), `forces`, `stress`, `dir_name`, `task_id`, `task_label` (the calculation, `adhesion/bot_slab`); the keys that pw.x does not give (`bandgap`, `cbm`, `vbm`, `is_gap_direct`, `pseudo_potential`, and `forces` or `stress` when not printed) are null |
+| `data.<label>` (`data.short.<label>` with `short`) | the results of each calculation: `nsites`, `density` (g/cm^3), `energy` and `energy_per_atom` (eV, the total energy of pw.x), `forces`, `stress`, `dir_name`, `task_id`, `task_label` (the calculation, `adhesion/bot_slab`); the keys that the calculation does not give (`bandgap`, `cbm`, `vbm`, `is_gap_direct`, `pseudo_potential`, `forces`, which the records no longer keep, and `stress` when not printed) are null |
 | `structure.opt.<type>.<label>` | the final structure of each calculation; the two slabs are slabs again (pymatgen `Slab` dicts, with the Miller indices and the other keys of the slabs they started from), the two interfaces stay structures |
 | `adhesion.<type>` | `min_site` and `max_site`, each with `adhesion_energy_ev` and `adhesion_energy_jm2`; `corrugation_ev` and `corrugation_jm2` |
 | `structure.init.short.bot_slab`, `.top_slab`, `.interface` | only with `short`: the reduced slabs and the interface at the lowest site, written with the rest |

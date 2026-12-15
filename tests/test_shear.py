@@ -606,11 +606,13 @@ def test_strings_that_did_not_converge_are_told(plotted, tmp_path, caplog):
     with_shear(run_dir, mep=FAST | {'nstepmax': 3, 'tol': 1e-12})
     with caplog.at_level(logging.WARNING, logger=shear.__name__):
         shear.ShearStep().analyse(run_dir, CUCU, [])
+    # One warning for each string, when it ends: the job may be stopped on a later one.
     warnings = [r.getMessage() for r in caplog.records
                 if r.name == shear.__name__ and 'not converged' in r.getMessage()]
-    assert len(warnings) == 1 and warnings[0].startswith(f'{CUCU}: strings not converged')
-    assert 'nstepmax = 3' in warnings[0] and 'tol = 1.000e-12' in warnings[0]
-    assert all(f'{opt} (3 steps, displacement' in warnings[0] for opt in OPTIMIZATIONS)
+    assert len(warnings) == len(OPTIMIZATIONS)
+    for opt, warning in zip(OPTIMIZATIONS, warnings):
+        assert warning.startswith(f'string {opt}: not converged')
+        assert 'nstepmax = 3' in warning and 'tol = 1.000e-12' in warning
     text = shear.output_path(sdir(run_dir)).read_text(encoding='utf-8')
     assert [line for line in text.splitlines() if line.startswith('# Warning: strings not conv')]
     assert shear.ShearStep().done(run_dir, CUCU)

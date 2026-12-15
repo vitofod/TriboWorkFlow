@@ -58,13 +58,14 @@ def constrained_fmax(atoms):
 # --- single point --------------------------------------------------------------------------
 
 def test_single_point(tmp_path):
-    result = run(tmp_path, slab(), calculation='scf')
+    result = run(tmp_path, slab(), calculation='scf', record_forces=True)
     reference = emt_atoms(tmp_path)
     assert result['ok'] and result['calculation'] == 'scf'
     assert (result['geometry'], result['stop_reason']) == ('n/a', 'completed')
     assert result['steps'] is None and result['fallback'] is None
     assert result['energy'] == pytest.approx(reference.get_potential_energy(), abs=1e-12)
     assert np.allclose(result['forces'], reference.get_forces(), atol=1e-12)
+    assert result['max_force'] == pytest.approx(constrained_fmax(reference), abs=1e-12)
     # The stress is ASE's, eV/A^3 with the sign of ASE: the conversion is the workflow's.
     assert np.allclose(result['stress'], reference.get_stress(voigt=False), atol=1e-12)
     assert np.allclose(result['positions'], reference.get_positions(), atol=1e-12)
@@ -133,13 +134,23 @@ def test_package_not_installed_is_recorded_as_null(tmp_path):
 
 def test_forces_are_recorded_without_constraints(tmp_path):
     fixed = [[0, 0, 0]] * 4 + [[1, 1, 1]] * 8
-    result = run(tmp_path, slab(if_pos=fixed), calculation='scf')
+    result = run(tmp_path, slab(if_pos=fixed), calculation='scf', record_forces=True)
     atoms = emt_atoms(tmp_path)
     assert len(atoms.constraints) == 12
     assert np.allclose(atoms.get_forces(apply_constraint=True)[:4], 0.0)
     raw = np.array(result['forces'])
     assert np.abs(raw[:4]).max() > 0.1
     assert np.allclose(raw, atoms.get_forces(apply_constraint=False), atol=1e-12)
+
+
+@pytest.mark.parametrize('given', [{}, {'record_forces': False}])
+def test_the_forces_are_not_recorded_unless_the_job_asks_for_them(tmp_path, given):
+    fixed = [[0, 0, 0]] * 4 + [[1, 1, 1]] * 8
+    result = run(tmp_path, slab(if_pos=fixed), calculation='scf', **given)
+    atoms = emt_atoms(tmp_path)
+    assert 'forces' not in result
+    # What is left is the largest force with the constraints applied, as the optimizers test it.
+    assert result['max_force'] == pytest.approx(constrained_fmax(atoms), abs=1e-12)
 
 
 def test_last_structure_of_a_single_point_is_the_input(tmp_path):
@@ -152,7 +163,7 @@ def test_last_structure_of_a_single_point_is_the_input(tmp_path):
 # --- relaxation ----------------------------------------------------------------------------
 
 def test_relax_converges_with_bfgs_line_search(tmp_path):
-    result = run(tmp_path, slab(), fmax=FMAX)
+    result = run(tmp_path, slab(), fmax=FMAX, record_forces=True)
     start = emt_atoms(tmp_path)
     assert (result['geometry'], result['stop_reason']) == ('converged', 'completed')
     steps = result['steps']
@@ -268,7 +279,7 @@ def test_constraints_of_the_input_hold_during_the_relaxation(tmp_path):
 
 
 def test_convergence_uses_the_forces_with_constraints_the_record_those_without(tmp_path):
-    result = run(tmp_path, slab(if_pos=layers_if_pos()), fmax=FMAX)
+    result = run(tmp_path, slab(if_pos=layers_if_pos()), fmax=FMAX, record_forces=True)
     raw = np.linalg.norm(result['forces'], axis=1)
     final = emt_atoms(tmp_path)
     final.positions = result['positions']

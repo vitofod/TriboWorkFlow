@@ -397,9 +397,27 @@ detected`, in the log of every batch). Use only model files from a source
 you trust; the SHA-256 recorded in each calculation identifies the file
 used. The tables of D3 are loaded with `weights_only=True`.
 
-These modules have been run on an NVIDIA A100 with Python 3.12, `torch`
-2.8.0 (`cu126`), `mace-torch` 0.3.17, `nvalchemi-toolkit-ops` 0.4.1 and
-`warp-lang` 1.20.1, without D3.
+## What has been run
+
+These modules have been run on one NVIDIA A100 (64 GB) with Python 3.12,
+`torch` 2.8.0 (`cu126`), `mace-torch` 0.3.17, `torch-sim-atomistic` 0.7.0,
+`atombatch` 0.2.3, `ase` 3.26.0, `nvalchemi-toolkit-ops` 0.4.1 and
+`warp-lang` 1.20.1, with the model `mace-omat-0-medium` (head `default`) in
+`float64`, on the Ni/Ni, Fe/Fe and Fe/Ni interfaces (the check of
+[hpc_check.md](hpc_check.md) and the steps of the workflow). Observed:
+
+- the single points of TorchSim against the ASE calculator and in a batch
+  against one at a time, without D3 (energy within 1.1e-9 eV, forces within
+  1.9e-9 eV/Å, stress within 2.1e-11 eV/Å³ on the three interfaces), and the
+  relaxations in a batch against one at a time;
+- D3 (BJ, two-body): the single points in a batch against one at a time agree
+  within the tolerances of the kernel, which computes in single precision
+  (energy within 3.8e-6 eV, forces within 6.4e-6 eV/Å);
+- the split of the calls that run out of the memory of the GPU: with 200
+  copies per interface (Fe/Fe and Fe/Ni) the limit of atoms was halved (31
+  halvings in the reports of the check) and every calculation ended well;
+- the change from `BFGSLineSearch` to `FIRE2` in a batch and one at a time,
+  with a relaxation given one step of each (`--fallback-maxsteps 1`).
 
 ## What is not done
 
@@ -407,18 +425,25 @@ These modules have been run on an NVIDIA A100 with Python 3.12, `torch`
   autobatchers of TorchSim and a run on CPU are not available.
 - The other MLIP backends (ASE, LAMMPS) are not engines of the workflow;
   `charge` runs with pw.x only.
-- Checked on one GPU, without D3: the loading of MACE-OMAT-0 by
-  `MaceModel`, the single points of TorchSim against the ASE calculator
-  and in a batch against one at a time (energies within 1e-10 eV, forces
-  within 1e-9 eV/Å), relaxations in a batch and one at a time, and a run
-  of the interface workflow. Not checked yet: the split of a call that
-  runs out of the memory of a real GPU, the fallback on `FIRE2` in a
-  batch, and the gain over the same calculations run one after another.
-- D3 has not been run. Not checked: its energies against another
-  implementation of D3 (no public test of TorchSim or of its kernel
-  compares them with the code of Grimme), that the array `r2r4` of the
-  Fortran code is what the kernel reads as `r4r2`, that the kernel runs
-  out of memory with the error of `torch` that halves the calls, and the
-  heads of a model compiled with `compile_mode`.
+- The recovery of a difficult relaxation to convergence by `FIRE2` has not
+  been observed: the change of optimizer has been run, with a calculation
+  stopped on purpose at its steps. In the workflow, no relaxation needed it.
+- The checks of the split of the calls and of a batch against one at a time
+  for the relaxations use the model without D3. The runs of the workflow with
+  D3 include relaxations, but none ran out of memory.
+- The gain of a batch over the same calculations one after another has not
+  been shown: on the small sets run, the times are the same within the
+  variation between runs. A conclusion needs repeated runs, alternating the
+  order, and larger sets.
+- D3 has not been compared with another implementation (no public test of
+  TorchSim or of its kernel compares them with the code of Grimme), that
+  the array `r2r4` of the Fortran code is what the kernel reads as `r4r2`,
+  nor has the kernel of D3 been seen to run out of memory with the error of
+  `torch` that halves the calls, nor the heads of a model compiled with
+  `compile_mode`.
 - D3 with another damping, the three-body term, or the parameters of
   another functional are not available.
+- The versions above are the ones proven. The check accepts a range for
+  `nvalchemi-toolkit-ops` and `warp-lang` (it shows them, it does not pin
+  them); only `torch-sim-atomistic`, `atombatch` and `ase` are pinned.
+

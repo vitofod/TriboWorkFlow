@@ -83,7 +83,8 @@ def test_corpus_file(name, calculation, parsing, nsites, energy, flagged):
     out = p.results['output']
     assert p.results['nsites'] == nsites
     assert out['energy'] == energy * qe.RY_TO_EV
-    assert len(out['forces']) == nsites
+    # The forces are read (a relaxation needs them) but the results do not keep them.
+    assert len(p.values.forces) == nsites and 'forces' not in out
     if flagged is not None:
         assert sum(f is not None for f in p.values.final_if_pos) == flagged
 
@@ -130,8 +131,10 @@ def test_corpus_values_agree_with_ase(name, calculation):
     # Energy: ASE reads the last "!" line (eight decimals); Final energy has ten.
     assert out['energy'] == pytest.approx(atoms.get_potential_energy() * RY,
                                           abs=0.5e-8 * qe.RY_TO_EV + 1e-9)
-    # Forces: the same numbers, with other constants.
-    assert np.allclose(out['forces'], atoms.get_forces() * RY / BOHR, rtol=1e-12, atol=1e-15)
+    # Forces, read from the output and not kept in the results: the same numbers as ASE's, with
+    # other constants.
+    forces = np.asarray(p.values.forces) * (qe.RY_TO_EV / qe.BOHR_TO_ANGSTROM)
+    assert np.allclose(forces, atoms.get_forces() * RY / BOHR, rtol=1e-12, atol=1e-15)
     if calculation == 'relax':
         # The final coordinates are the positions of the last SCF cycle, read
         # by ASE from the last ATOMIC_POSITIONS, in angstrom: no constant.

@@ -119,13 +119,14 @@ def test_trajectory_of_a_relaxation_has_every_ionic_step(tmp_path):
     assert len(frames) == 3
     energies = [frame.get_potential_energy() for frame in frames]
     # With the constants of QE, not those of ASE's reader (3.7e-5 eV apart here): the last
-    # frame has the energy and the forces of the record.
+    # frame has the energy of the record.
     assert np.allclose(energies, np.array([-30.9, -31.0, -31.1]) * RY_TO_EV, rtol=0, atol=1e-7)
     assert energies[-1] == pytest.approx(parsed.results['output']['energy'], abs=1e-7)
-    # The forces as printed: the constraints of the frames are not applied.
+    # The forces as printed, the only place where the package keeps them: the constraints of
+    # the frames are not applied.
+    assert 'forces' not in parsed.results['output']
     forces = [frame.get_forces(apply_constraint=False) for frame in frames]
-    assert np.allclose(forces[-1], parsed.results['output']['forces'], atol=1e-8)
-    assert np.allclose(forces[0], np.asarray(FORCES) * RY_TO_EV / BOHR_TO_ANGSTROM, atol=1e-8)
+    assert np.allclose(forces[-1], np.asarray(FORCES) * RY_TO_EV / BOHR_TO_ANGSTROM, atol=1e-8)
     # Positions of the output (alat units in the header, angstrom after); cell, labels and
     # constraints of the input.
     expected = pwo.structure_in(s)

@@ -218,11 +218,13 @@ def test_results_of_a_relaxation_have_the_keys_and_the_units_of_the_record(tmp_p
 
     results, output = parsed.results, parsed.results['output']
     assert set(results) == {'nsites', 'input', 'output'} and results['nsites'] == 12
-    assert set(output) == {'structure', 'density', 'energy', 'energy_per_atom', 'forces', 'stress'}
+    # The forces on every atom are kept only when the job asked for them (the checks do).
+    assert set(output) == {'structure', 'density', 'energy', 'energy_per_atom', 'max_force',
+                           'stress'}
     assert output['energy'] == result['energy']
     assert output['energy_per_atom'] == pytest.approx(result['energy'] / 12, abs=1e-12)
-    assert output['forces'] == result['forces']
-    assert np.array(output['forces']).shape == (12, 3) and np.array(output['stress']).shape == (3, 3)
+    assert output['max_force'] == result['max_force'] and output['max_force'] < 0.01
+    assert np.array(output['stress']).shape == (3, 3)
     assert np.allclose(output['stress'], ase_job.stress_to_kbar(result['stress']))
 
     final = Structure.from_dict(output['structure'])
@@ -239,6 +241,19 @@ def test_results_of_a_relaxation_have_the_keys_and_the_units_of_the_record(tmp_p
     assert np.allclose(parsed.structure.cart_coords, final.cart_coords)
     assert parsed.observed == result['observed']
     json.dumps(results, allow_nan=False)
+
+
+def test_the_forces_are_in_the_record_only_when_the_result_has_them(tmp_path):
+    structure = slab()
+    result = run(tmp_path, structure, calculation='scf', record_forces=True)
+    output = ase_job.parse_result(tmp_path, 'scf', structure).results['output']
+    assert output['forces'] == result['forces'] and np.array(output['forces']).shape == (12, 3)
+
+    # A result written before the executor gave ``max_force`` still reads, with the keys it had.
+    del result['max_force']
+    (tmp_path / ase_run.RESULT_FILE).write_text(json.dumps(result))
+    output = ase_job.parse_result(tmp_path, 'scf', structure).results['output']
+    assert 'max_force' not in output and output['forces'] == result['forces']
 
 
 def test_the_text_of_the_final_structure_reads_back(tmp_path):

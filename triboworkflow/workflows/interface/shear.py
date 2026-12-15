@@ -55,8 +55,8 @@ with ``[interface.shear] seed`` before each string and restored at the end, so t
 the analysis can be repeated and does not change the numbers that the program draws
 elsewhere.
 
-A string that did not converge is told: a warning in the log and a ``# Warning`` line in
-``shear.output``, with the steps done and the displacement reached. The entries are
+A string that did not converge is told: a warning in the log as soon as that string ends,
+and a ``# Warning`` line in ``shear.output``, with the displacement reached. The entries are
 written all the same.
 
 Cost: the interpolation solves a dense linear system on all the points replicated
@@ -449,8 +449,14 @@ def compute_shear(inputs, params):
                 # The path after the call, at which the table was evaluated (A97).
                 profiles[opt] = np.column_stack((string.mep, table))
                 seconds[opt] = time.perf_counter() - start
-                logger.info('string %s: %d steps, %.1f s', opt,
-                            data[opt][f'along_{opt}']['nstep'] + 1, seconds[opt])
+                entry = data[opt][f'along_{opt}']
+                logger.info('string %s: %d steps, %.1f s', opt, entry['nstep'] + 1, seconds[opt])
+                # Told when the string ends, not after the three: a job that is stopped on a
+                # later string would not tell it.
+                if entry['tol'] > mep_params['tol']:
+                    logger.warning('string %s: not converged, stopped at nstepmax = %d with a '
+                                   'mean displacement %.3e above tol = %.3e',
+                                   opt, mep_params['nstepmax'], entry['tol'], mep_params['tol'])
     finally:
         np.random.set_state(state)
         if printed.getvalue():
@@ -725,9 +731,6 @@ class ShearStep(Step):
         if warning:
             logger.warning('%s: %s', system, warning)
         result = compute_shear(inputs, params)
-        warning = unconverged_warning(result, params)
-        if warning:
-            logger.warning('%s: strings %s', system, warning)
         output = output_path(sdir)
         figures = figure_files(sdir, interface_name(inputs.ids))
         stamp = analysis_stamp(provenance)

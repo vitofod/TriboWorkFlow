@@ -446,7 +446,7 @@ def test_results_read_at_the_end_of_the_attempt(run, calculation, caplog):
     assert record.status == record.attempts[-1].status == \
         store.Status('ended', 'converged', geometry, 'ok')
     assert record.attempts[-1].parse_error is None
-    assert record.results['nsites'] == 2 and len(record.results['output']['forces']) == 2
+    assert record.results['nsites'] == 2 and 'forces' not in record.results['output']
     assert record.observed['version'] == record.engine.version == '7.2'
     assert record.observed['species'][0]['md5'] == pwo.MD5_FE
     final = read_structure(calc_path(run, 'aa') / layout.STRUCTURE_OUT_FILE)
