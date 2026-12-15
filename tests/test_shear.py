@@ -598,6 +598,43 @@ def test_the_largest_seed_of_numpy_runs(plotted, tmp_path):
     assert read_system(sdir(run_dir)).provenance(LEAVES[0]).parameters['seed'] == SHEAR_MAX_SEED
 
 
+def test_strings_that_did_not_converge_are_told(plotted, tmp_path, caplog):
+    # nstepmax is reached long before a displacement of 1e-12: the entries are written as
+    # for converged strings (A99), with a warning in the log and in shear.output.
+    run_dir = tmp_path / 'stopped'
+    shutil.copytree(plotted, run_dir)
+    with_shear(run_dir, mep=FAST | {'nstepmax': 3, 'tol': 1e-12})
+    with caplog.at_level(logging.WARNING, logger=shear.__name__):
+        shear.ShearStep().analyse(run_dir, CUCU, [])
+    warnings = [r.getMessage() for r in caplog.records
+                if r.name == shear.__name__ and 'not converged' in r.getMessage()]
+    assert len(warnings) == 1 and warnings[0].startswith(f'{CUCU}: strings not converged')
+    assert 'nstepmax = 3' in warnings[0] and 'tol = 1.000e-12' in warnings[0]
+    assert all(f'{opt} (3 steps, displacement' in warnings[0] for opt in OPTIMIZATIONS)
+    text = shear.output_path(sdir(run_dir)).read_text(encoding='utf-8')
+    assert [line for line in text.splitlines() if line.startswith('# Warning: strings not conv')]
+    assert shear.ShearStep().done(run_dir, CUCU)
+
+
+def test_strings_that_converged_give_no_warning(analysed):
+    text = shear.output_path(sdir(analysed)).read_text(encoding='utf-8')
+    assert '# Warning' not in text
+
+
+def test_the_warning_names_only_the_strings_that_did_not_converge():
+    entry = {'nstep': 24, 'tol': 1e-3}
+    result = shear.ShearResult(
+        data={'bs_line': {'along_bs_line': {'nstep': 99, 'tol': 1e-9}},
+              'x': {'along_x': entry}, 'y': {'along_y': {'nstep': 7, 'tol': 1e-9}}},
+        points=0, centres=0, seconds={}, profiles={})
+    params = ShearParams(mep=ShearMepParams(nstepmax=25, tol=1e-8))
+    warning = shear.unconverged_warning(result, params)
+    assert 'x (25 steps, displacement 1.000e-03)' in warning
+    assert 'bs_line (' not in warning and 'y (' not in warning
+    result.data['x']['along_x'] = {'nstep': 24, 'tol': 1e-8}
+    assert shear.unconverged_warning(result, params) is None
+
+
 def test_the_seed_is_set_before_each_string(plotted_copy, monkeypatch):
     spy = Calls(monkeypatch)
     shear.ShearStep().analyse(plotted_copy, CUCU, [])

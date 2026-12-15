@@ -697,9 +697,16 @@ written with the entries, in the same save: a step without them is not done.
 without its displacement falling below `tol` is written like one that
 converged, and the step is done: nothing in the entries says it, except that
 `nstep` is `nstepmax - 1` and `tol` is larger than the `tol` of the settings.
-Compare the two before trusting a shear strength, in particular when
-`nstepmax` or `tol` are not the recommended values (*Cost*: on the Cu/Cu,
-stopping at 3000 steps changed the shear strengths by about 1e-3).
+The analysis tells it in a warning of the log (`strings not converged: ...`)
+and in a `# Warning` line of `shear.output`, with the steps done and the
+displacement reached by each string. A string that does not converge, with the
+recommended `nstepmax` (99999), usually has a PES that is not smooth: look at
+the energies of the points (for a spin-polarized interface, at the
+magnetizations of the calculations, which `pes` and `pes_scf` warn about)
+before asking for more steps. In particular when `nstepmax` or `tol` are not
+the recommended values, compare `nstep` and `tol` of the entries with the
+settings before trusting a shear strength (*Cost*: on the Cu/Cu, stopping at
+3000 steps changed the shear strengths by about 1e-3).
 
 ### The seed
 

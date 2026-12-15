@@ -6,11 +6,13 @@
 import copy
 import json
 import shutil
+from pathlib import Path
 
 import numpy as np
 import pytest
 from pymatgen.core import Lattice, Structure
 
+import pwo_helpers
 from hpc import mlip_check as check
 from test_interface_check import tree
 from test_mlip_workflow import SYSTEM, matched_run, use_mlip  # noqa: F401
@@ -408,10 +410,23 @@ def test_compare_verdict_depends_on_energy_differences_and_ignores_force_residua
         assert result.endswith(': yes')
 
 
-def test_compare_does_not_certify_a_missing_ppes_fit(tmp_path, capsys):
+def test_compare_fits_a_ppes_written_without_the_fit(tmp_path, capsys):
+    # fit = "none" in the settings of a run: the entry has the energies and no 'uber'.
     qe = interface_document()
     mlip = copy.deepcopy(qe)
     del mlip['ppes']['regular']['energy']['min_site']['uber']
+    assert check.ppes_minimum(mlip, 'regular', 'min_site') == pytest.approx(
+        check.ppes_minimum(qe, 'regular', 'min_site'), rel=1e-4)
+    assert compare_runs(tmp_path, qe, mlip) == 0
+    out = capsys.readouterr().out
+    assert out.splitlines()[-1].endswith(': yes')
+
+
+def test_compare_does_not_certify_a_ppes_without_its_energies(tmp_path, capsys):
+    qe = interface_document()
+    mlip = copy.deepcopy(qe)
+    del mlip['ppes']['regular']['energy']['min_site']['uber']
+    del mlip['ppes']['regular']['energy']['min_site']['ppes_ev']
     assert compare_runs(tmp_path, qe, mlip) == 2
     assert 'incomplete, missing: ppes' in capsys.readouterr().out
 
@@ -422,6 +437,69 @@ def test_compare_is_incomplete_when_neither_side_has_a_required_topic(tmp_path, 
     del qe[topic]
     status = compare_runs(tmp_path, qe, copy.deepcopy(qe))
     assert status == 2, capsys.readouterr().out
+
+
+def pwo_text(total, absolute):
+    s = pwo_helpers.structure()
+    text = pwo_helpers.pw_output(s, job_done=False) + '     Self-consistent Calculation\n\n'
+    text += '\n'.join(pwo_helpers.scf_cycle(len(s), -31.1))
+    text += (f'\n     total magnetization       =   {total:.2f} Bohr mag/cell\n'
+             f'     absolute magnetization    =   {absolute:.2f} Bohr mag/cell\n')
+    return text + '\n'.join(pwo_helpers.JOB_DONE) + '\n'
+
+
+def compare_with_calculations(tmp_path, calculations):
+    """``compare`` of a run of pw.x with records and outputs under its system, and the output.
+
+    ``calculations`` maps ``(step, label)`` to ``(output of the results, text of the output)``.
+    """
+    qe = interface_document()
+    qe_run = write_run(tmp_path / 'qe', 'qe', qe)
+    for (step, label), (output, text) in calculations.items():
+        folder = Path(qe_run) / 'systems' / 'sample' / step / label
+        folder.mkdir(parents=True)
+        dump(folder / 'record.json', {'results': {'output': output}})
+        if text is not None:
+            (folder / 'output.pwo').write_text(text, encoding='utf-8')
+    mlip_run = write_run(tmp_path / 'mlip', 'mlip-torchsim', copy.deepcopy(qe))
+    return check.main(['compare', qe_run, mlip_run])
+
+
+def test_compare_tells_when_the_magnetizations_of_pwx_disagree(tmp_path, capsys):
+    # Written in the records, or read from the output for a record written before them; the
+    # sign of the total does not count. The verdict is not decided by it.
+    status = compare_with_calculations(tmp_path, {
+        ('pes_scf', 'a'): ({'total_magnetization': 10.0, 'absolute_magnetization': 70.0}, None),
+        ('pes_scf', 'b'): ({}, pwo_text(-74.0, 78.0)),
+        ('pes_scf', 'c'): ({'total_magnetization': 74.5, 'absolute_magnetization': 77.0}, None),
+        ('pes', 'a'): ({'total_magnetization': 74.0, 'absolute_magnetization': 78.0}, None),
+        ('pes', 'b'): ({'total_magnetization': -74.2, 'absolute_magnetization': 78.2}, None)})
+    out = capsys.readouterr().out
+    assert status == 0 and out.splitlines()[-1].endswith(': yes')
+    notes = [line for line in out.splitlines() if line.startswith(('  pes_scf: ', '  pes: '))]
+    assert len(notes) == 2 and all(line.startswith('  pes_scf: ') for line in notes)
+    assert '|total| magnetization from 10.00 (a) to 74.50 (c)' in notes[0]
+    assert 'absolute magnetization from 70.00 (a) to 78.00 (b)' in notes[1]
+    assert 'Magnetization of the pw.x calculations' in out and 'not part of this verdict' in out
+
+
+def test_compare_tells_the_magnetization_of_the_interfaces_of_the_adhesion(tmp_path, capsys):
+    def output(total):
+        return {'total_magnetization': total, 'absolute_magnetization': abs(total) + 4.0}, None
+
+    compare_with_calculations(tmp_path, {
+        ('adhesion', 'interface_min'): output(74.0), ('adhesion', 'interface_max'): output(40.0),
+        ('adhesion', 'bot_slab'): output(60.0), ('adhesion', 'top_slab'): output(14.0)})
+    out = capsys.readouterr().out
+    assert '  adhesion: |total| magnetization from 40.00 (interface_max) to 74.00 (interface_min)' in out
+
+
+def test_compare_says_nothing_about_magnetizations_that_agree_or_are_not_there(tmp_path, capsys):
+    compare_with_calculations(tmp_path, {
+        ('pes_scf', 'a'): ({'total_magnetization': 74.0, 'absolute_magnetization': 78.0}, None),
+        ('pes_scf', 'b'): ({'total_magnetization': -74.2, 'absolute_magnetization': 78.1}, None),
+        ('pes', 'a'): ({}, None), ('pes', 'b'): ({}, None)})
+    assert 'Magnetization of the pw.x' not in capsys.readouterr().out
 
 
 def test_compare_rejects_different_interfaces_with_the_same_cell(tmp_path, capsys):

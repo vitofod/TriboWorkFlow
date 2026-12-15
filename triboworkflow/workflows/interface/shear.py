@@ -55,6 +55,10 @@ with ``[interface.shear] seed`` before each string and restored at the end, so t
 the analysis can be repeated and does not change the numbers that the program draws
 elsewhere.
 
+A string that did not converge is told: a warning in the log and a ``# Warning`` line in
+``shear.output``, with the steps done and the displacement reached. The entries are
+written all the same.
+
 Cost: the interpolation solves a dense linear system on all the points replicated
 (100 times the points of the PES), and every step of the string method asks the
 interpolation for the value of the PES at the points of the string, four times. With
@@ -93,8 +97,9 @@ computational parameters, which ``get_pes`` read and the calculation did not use
 not read (A96). The three ``update_db`` of the original, one after each string, are
 kept, with a single save at the end, so that the step is done only when the three
 strings are written (A95); a string stopped by ``nstepmax`` before it converged is written
-and counts as well, as there (A99). The options of the string method of the command line never reached it,
-and it ran with the defaults of its own file, which are the defaults here (A94, DEV-47);
+and counts as well, as there (A99), with a warning in the log and in ``shear.output`` that the
+original does not have. The options of the string method of the command line never reached
+it, and it ran with the defaults of its own file, which are the defaults here (A94, DEV-47);
 the noise was not seeded (DEV-46, Q02). ``get_shear_strength`` shifts the arrays of the path
 in place and shifts them back, an effect of the order of the rounding (A97). The warning for
 a cell that is not a square is Q24. The vendored code prints the coordinates of the path
@@ -297,6 +302,38 @@ def cell_warning(cell):
     return (f'the cell of the interface is not a square (a = {a:.4f}, b = {b:.4f} angstrom, '
             f'gamma = {gamma:.2f} degrees): the strings are built on the diagonal elements of '
             'the cell only')
+
+
+def unconverged_warning(result, params):
+    """The warning for strings that ended at ``nstepmax`` without converging.
+
+    The string method stops when the mean displacement of the string in a step is at most
+    ``tol``, or after ``nstepmax`` steps; in the second case the entry is written like one
+    that converged (see the module notes), so this is the only sign of it.
+
+    Parameters
+    ----------
+    result : ShearResult
+    params : ShearParams
+        ``[interface.shear]``.
+
+    Returns
+    -------
+    str or None
+        None if every string converged; otherwise the text of the warning, with the steps
+        done and the displacement reached by each string that did not.
+    """
+    arguments = mep_arguments(params)
+    stopped = []
+    for opt in OPTIMIZATIONS:
+        entry = result.data[opt][f'along_{opt}']
+        if entry['tol'] > arguments['tol']:
+            stopped.append(f'{opt} ({entry["nstep"] + 1} steps, displacement {entry["tol"]:.3e})')
+    if not stopped:
+        return None
+    return (f'not converged: stopped at nstepmax = {arguments["nstepmax"]} with a mean '
+            f'displacement above tol = {arguments["tol"]:.3e}: {", ".join(stopped)}; the shear '
+            'strength along them is not that of a converged path')
 
 
 def shear_inputs(sdir, document, settings):
@@ -515,6 +552,9 @@ def shear_output(system, params, result, now=None, stamp=None):
         entry = result.data[opt][f'along_{opt}']
         lines.append(f'  {opt:<8} {entry["shear_strength_GPa"]:>20.10f} {entry["nstep"]:>8d} '
                      f'{entry["tol"]:>12.4e}')
+    warning = unconverged_warning(result, params)
+    if warning:
+        lines.append(f'# Warning: strings {warning}')
     lines += ['#',
               '# Profile along the minimum energy path of each string, one row per point:',
               '#   x, y       position of the point in the plane of the interface, angstrom',
@@ -685,6 +725,9 @@ class ShearStep(Step):
         if warning:
             logger.warning('%s: %s', system, warning)
         result = compute_shear(inputs, params)
+        warning = unconverged_warning(result, params)
+        if warning:
+            logger.warning('%s: strings %s', system, warning)
         output = output_path(sdir)
         figures = figure_files(sdir, interface_name(inputs.ids))
         stamp = analysis_stamp(provenance)

@@ -406,6 +406,11 @@ difference and the tolerance:
 | adhesion energy of each site and kind | 20 % |
 | distance between the slabs at the minimum of the PPES (fit `uber`) | 0.2 Å |
 | depth of the PPES (`g` of the fit, per area of the interface) | 20 % |
+
+The two PPES values come from the fit `uber` of the entry. A run made with
+`fit = "none"` has no fit in its entry: the check fits the energies kept in it
+(`ppes_ev`) in the same way, so that both runs are read alike. A PPES without
+its energies leaves the comparison incomplete.
 | shear strength along each path | 30 % |
 
 A relative difference against a reference of 0 is 0 when both values are 0,
@@ -419,10 +424,19 @@ shift 0 says how far apart the same shift is in the two runs.
 The last line says whether the model is sufficient for the interface:
 `yes` when every indicator is within its tolerance, `no` with those outside
 (exit status 0 in both cases), `incomplete` with those missing (exit status
-2): on one side, e.g. a run without the fit `uber`, a site or a path of one
+2): on one side, e.g. a PPES without its energies, a site or a path of one
 run only, or on both, e.g. two runs without `adhesion`, `ppes` or the shear
 strength. The forces are not compared here: see the case `qe_geometries`
 above.
+
+Before the forces, a note tells when the calculations of pw.x that an
+indicator combines are not in one magnetic state, as the analyses of the
+package check it: the total and absolute magnetization of the sites of `pes`
+and of `pes_scf`, and of the two interfaces of `adhesion` with their slabs,
+read from the records or, for a record that does not keep them, from the
+last SCF cycle of `output.pwo`. The energies of calculations in different
+states are not comparable, so the indicators built on them may not describe
+one state; the note is a diagnostic and does not decide the verdict.
 
 ## What to copy back
 

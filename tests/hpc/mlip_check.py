@@ -73,7 +73,10 @@ It also reports, without a tolerance, the order of the sites, the energy of each
 PES and of each shift of the PPES with respect to the lowest of its curve: the shape. The
 tolerances say when the model is sufficient for the interface; a value outside them is a
 result, not an error (exit status 0). An indicator missing on one side makes the comparison
-incomplete (exit status 2). The protocol is in ``docs/hpc_check.md``.
+incomplete (exit status 2). A PPES written without its fit (``fit = "none"``) is fitted from
+its energies, as the step fits them. A note tells where the magnetizations of the calculations
+of pw.x that an indicator combines disagree: a diagnostic, not part of the verdict. The
+protocol is in ``docs/hpc_check.md``.
 """
 
 import argparse
@@ -1046,7 +1049,11 @@ def interface_distance(document, kind, site):
 
 def ppes_minimum(document, kind, site):
     """Distance between the slabs at the minimum of the fitted PPES (angstrom) and its depth
-    (J/m^2), or None without the fit."""
+    (J/m^2), or None without the energies of the PPES.
+
+    The fit is the one of the entry (``uber``). A PPES written without it (``fit = "none"``)
+    is fitted here, on the same energies and as the step fits them, so that both runs of a
+    comparison are read in the same way."""
     from pymatgen.core import Structure
 
     from triboworkflow.vendored.physics.base.solidstate import get_cell_info
@@ -1057,12 +1064,12 @@ def ppes_minimum(document, kind, site):
 
     values = _get(document, 'ppes', kind, 'energy', site)
     interface = _get(document, *interface_entry(kind, site))
-    if values is None or 'uber' not in values or interface is None:
+    if values is None or 'ppes_ev' not in values or interface is None:
         return None
     # The entries keep g and l of the UBER fit, not s0, the shift of its minimum: the same
     # data are fitted again as the step fits them (shifts >= 0, same starting point). The step
     # checks that g and l come back to 1e-9; another machine gives them a few 1e-9 apart, so
-    # here g is the one written and only s0 is taken from the fit.
+    # here g is the one written, if there is one, and only s0 is taken from the fit.
     data = np.array(values['ppes_ev'], dtype=float)
     data = data[data[:, 0] >= 0.0, :]
     with warnings.catch_warnings():
@@ -1071,8 +1078,9 @@ def ppes_minimum(document, kind, site):
     distance = slab_distance(interface)
     # g is in eV per cell: per area of the interface as the step converts its energies.
     area, _ = get_cell_info(Structure.from_dict(interface).lattice.matrix)
+    g = values['uber']['g'] if 'uber' in values else float(popt[0])
     return (None if distance is None else distance + float(popt[2])), \
-        Converter.eV_to_Jm2(values['uber']['g'], area * 1e-20)
+        Converter.eV_to_Jm2(g, area * 1e-20)
 
 
 def indicators(qe, mlip):
@@ -1178,9 +1186,58 @@ def _show(value):
     return f'{value:.4g}' if isinstance(value, float) else str(value)
 
 
+def pwx_magnetization(calculation):
+    """``(total, absolute)`` magnetization of a calculation of pw.x, in Bohr magnetons per cell.
+
+    Read from its record or, for a record written before the package kept them, from the
+    last SCF cycle of its output. ``(None, None)`` without spin polarization or output.
+    """
+    from triboworkflow.engines.qe.results import read_pw_values
+
+    record = json.loads((calculation / 'record.json').read_text(encoding='utf-8'))
+    output = (record.get('results') or {}).get('output') or {}
+    if 'total_magnetization' in output:
+        return output['total_magnetization'], output.get('absolute_magnetization')
+    if not (calculation / 'output.pwo').is_file():
+        return None, None
+    values = read_pw_values(calculation / 'output.pwo', 'scf')
+    return values.total_magnetization, values.absolute_magnetization
+
+
+def magnetization_notes(system):
+    """Lines that tell where the calculations of pw.x combined in an indicator disagree in
+    magnetization, as the analyses of the package check it, or none.
+
+    The static and the relaxed PES compare the lateral shifts of the interface, the adhesion
+    the two interfaces with their slabs. Energies of calculations in different magnetic states
+    are not comparable, so a disagreement here puts the indicators built on them in doubt.
+    """
+    from triboworkflow.workflows.interface.magnetization import interface_problems, spread_problems
+
+    found = []
+    for step in ('pes_scf', 'pes', 'adhesion'):
+        moments = {path.parent.name: pwx_magnetization(path.parent)
+                   for path in sorted((system / step).glob('*/record.json'))}
+        if step == 'adhesion':
+            labels = ('interface_min', 'interface_max', 'bot_slab', 'top_slab')
+            problems = (interface_problems(moments, labels[:2])
+                        if all(label in moments for label in labels) else [])
+        else:
+            problems = spread_problems(moments)
+        found += [f'  {step}: {problem}' for problem in problems]
+    if not found:
+        return []
+    return ['', 'Magnetization of the pw.x calculations combined by the indicators (Bohr '
+            'magnetons per cell; the sign of the total is ignored):', *found,
+            'Calculations in different magnetic states give energies that are not comparable: '
+            'the indicators built on them may not describe one state. A diagnostic, not part of '
+            'this verdict.']
+
+
 def compare(args):
     """Command ``compare``: the indicators of one interface with pw.x and with the MLIP."""
-    (engine_qe, qe, _), (engine_mlip, mlip, _) = read_run(args.qe_run), read_run(args.mlip_run)
+    (engine_qe, qe, qe_system), (engine_mlip, mlip, _) = (read_run(args.qe_run),
+                                                          read_run(args.mlip_run))
     if engine_qe != 'qe' or engine_mlip != ENGINE:
         raise RunError(f'engines {engine_qe!r} and {engine_mlip!r}: the first run must be of '
                        f'"qe", the second of {ENGINE!r}')
@@ -1201,6 +1258,8 @@ def compare(args):
     for name, a, b, absolute, relative, tolerance, within in rows:
         print(f'  {name:<{width}}  {_show(a):>12}  {_show(b):>12}  {_show(absolute):>12}  '
               f'{_show(relative):>9}  {tolerance:>9}  {_show(within)}')
+    for line in magnetization_notes(qe_system):
+        print(line)
     print('\nThe forces of the MLIP on the geometries of pw.x are in mlip_check.py report '
           f'(case {QE_CASE}): a diagnostic, not part of this verdict.')
     text, status = verdict(rows)
