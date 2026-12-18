@@ -57,10 +57,16 @@ trajectory is not used for this: one cut in the middle cannot be read at all.
 | `fmax`, `maxsteps` | threshold (eV/Å) and steps of **each** optimizer; relaxation only |
 | `max_seconds` | time budget of the whole execution, model loading included, or `null` |
 
-`job_of` takes `model` from the registry (`registry.ase_calculator_call`), so
-`kwargs` reach the loader as written in `[mlip]`, never completed. For `MACE`
-and `MACE_MP` the registry requires `default_dtype` with ASE, because it changes
-the energies: `job_of` raises `ModelError` without it, before any job exists.
+`job_of` uses `registry.ase_calculator_call`. For `MACE` and `MACE_MP`, supply
+`default_dtype` in `[mlip].kwargs`. The registry adds `enable_cueq = true`
+automatically. Install the [cuEquivariance wheels](mlip_torchsim.md#cuequivariance)
+in the MLIP environment. Preparing jobs and reading results need no CUDA packages.
+
+The executor checks the CUDA extension, precision and fused convolutions of
+every MACE network, including the MACE component of a sum of calculators.
+An unavailable kernel or a hybrid with OpenEquivariance fails the job.
+A successful result records `observed.enable_cueq`, `observed.cueq_method`,
+`observed.dtype` and the four cuEquivariance versions in `observed.versions`.
 
 ## What the executor does
 

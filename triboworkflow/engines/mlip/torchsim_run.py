@@ -228,7 +228,8 @@ def prepare_model(batch):
     if dispersion is not None:
         observed['dispersion_path'] = os.path.realpath(dispersion['parameters'])
         observed['dispersion_sha256'] = ase_run.file_sha256(dispersion['parameters'])
-    model = load_model(batch['model'])
+    model, acceleration = ase_run.load_mace(batch['model'], load_model)
+    observed.update(acceleration)
     heads = model_heads(model)
     observed.update(dtype=str(model.dtype), heads=[str(name) for name in heads],
                     head=ase_run.check_head(heads, batch['model']['kwargs'].get('head')))
@@ -406,7 +407,7 @@ def main(argv=None):
             ase_run.write_result(path, failed)
         print(f'failed: the {len(result_paths)} calculations of {batch_path}')
         return 0
-    observed['versions'] = {name: ase_run.version_of(name) for name in BATCH_PACKAGES}
+    observed['versions'].update({name: ase_run.version_of(name) for name in BATCH_PACKAGES})
     backend = HalvingBackend(TorchSimBackend(model), max_atoms=batch['max_atoms'])
     scheduler, results = run_batch(job_paths, backend, batch['max_active'], started, device,
                                    observed)

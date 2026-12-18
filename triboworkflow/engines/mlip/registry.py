@@ -36,8 +36,8 @@ user gives only the file of the reference tables of D3.
 
 Nothing here looks at the model file: it lives on the cluster and the settings are also read
 where it does not exist. The caller chooses and carries the model; the loader fails if the
-file is wrong. ``kwargs`` are passed as written and never completed with defaults, so that
-what the calculation used is what the settings say.
+file is wrong. MACE always uses cuEquivariance on ASE and TorchSim. The other model
+options are passed as written.
 
 Notes
 -----
@@ -236,6 +236,13 @@ def check_model(type_name, path, kwargs, backend=None):
             what = ('the path of the model, which is set by "path"' if key == model_type.path_argument
                     else f'set by the workflow to {model_type.fixed_kwargs[key]!r}')
             raise ModelError('kwargs', f'{key!r} is {what}: remove it from kwargs')
+    if model_type.package == 'mace-torch' and backend != 'lammps':
+        if kwargs.get('enable_cueq', True) is not True:
+            raise ModelError('kwargs', 'MACE requires cuEquivariance: remove enable_cueq '
+                                       'from kwargs')
+        if kwargs.get('enable_oeq', False) is not False:
+            raise ModelError('kwargs', 'MACE requires cuEquivariance alone: remove enable_oeq '
+                                       'from kwargs')
     if backend is None:
         return model_type
     if backend not in model_type.backends:
@@ -271,7 +278,7 @@ def ase_calculator_call(type_name, path, kwargs):
         Absolute path of the model on the machine that runs the calculation.
     kwargs : dict
         Keyword arguments of the loader, as written in the settings. They are passed after
-        those the workflow sets (``device`` and the path) and without any change or default.
+        those the workflow sets (``device`` and the path). MACE always gets ``enable_cueq=True``.
 
     Returns
     -------
@@ -289,6 +296,8 @@ def ase_calculator_call(type_name, path, kwargs):
     call_kwargs = {model_type.path_argument: path} if model_type.path_argument else {}
     call_kwargs.update(model_type.fixed_kwargs)
     call_kwargs.update(kwargs)
+    if model_type.package == 'mace-torch':
+        call_kwargs['enable_cueq'] = True
     return {'factory': model_type.ase_factory,
             'args': [] if model_type.path_argument else [path],
             'kwargs': call_kwargs}
@@ -324,6 +333,8 @@ def torchsim_model_call(type_name, path, kwargs):
     call_kwargs = {model_type.torchsim_path_argument: path, **TORCHSIM_FIXED_KWARGS,
                    'dtype': kwargs['default_dtype']}
     call_kwargs.update((key, value) for key, value in kwargs.items() if key != 'default_dtype')
+    if model_type.package == 'mace-torch':
+        call_kwargs['enable_cueq'] = True
     return {'factory': model_type.torchsim_factory, 'args': [], 'kwargs': call_kwargs}
 
 

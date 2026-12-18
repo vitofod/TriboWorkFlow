@@ -1,0 +1,6 @@
+# Add to the MACE 0.3.17 GPU environment with PyTorch 2.8.0+cu126.
+# The CUDA wheels follow torch.version.cuda, independently of the driver.
+cuequivariance==0.10.0
+cuequivariance-torch==0.10.0
+cuequivariance-ops-cu12==0.10.0
+cuequivariance-ops-torch-cu12==0.10.0

@@ -54,13 +54,15 @@ def test_call_dp():
 def test_call_mace():
     assert ase_calculator_call('MACE', PATH, {'default_dtype': 'float64'}) == {
         'factory': 'mace.calculators:MACECalculator', 'args': [],
-        'kwargs': {'model_path': PATH, 'device': 'cuda', 'default_dtype': 'float64'}}
+        'kwargs': {'model_path': PATH, 'device': 'cuda', 'default_dtype': 'float64',
+                   'enable_cueq': True}}
 
 
 def test_call_mace_mp():
     assert ase_calculator_call('MACE_MP', PATH, {'default_dtype': 'float32'}) == {
         'factory': 'mace.calculators:mace_mp', 'args': [],
-        'kwargs': {'model': PATH, 'device': 'cuda', 'default_dtype': 'float32'}}
+        'kwargs': {'model': PATH, 'device': 'cuda', 'default_dtype': 'float32',
+                   'enable_cueq': True}}
 
 
 def test_kwargs_pass_as_written():
@@ -131,7 +133,7 @@ def test_torchsim_call_uses_explicit_precision_and_head():
         'factory': 'torch_sim.models.mace:MaceModel',
         'args': [],
         'kwargs': {'model': PATH, 'dtype': 'float32', 'head': 'omat', 'device': 'cuda',
-                   'compute_forces': True, 'compute_stress': True},
+                   'compute_forces': True, 'compute_stress': True, 'enable_cueq': True},
     }
     assert kwargs == {'default_dtype': 'float32', 'head': 'omat'}
     assert 'head' not in torchsim_model_call('MACE', PATH, {'default_dtype': 'float64'})['kwargs']
@@ -141,6 +143,14 @@ def test_torchsim_call_uses_explicit_precision_and_head():
 def test_torchsim_only_supports_a_local_mace_model(name):
     with pytest.raises(ModelError, match="not available with the backend 'torchsim'"):
         torchsim_model_call(name, PATH, {'default_dtype': 'float64'})
+
+
+@pytest.mark.parametrize('call', [ase_calculator_call, torchsim_model_call])
+@pytest.mark.parametrize('key, value', [('enable_cueq', False), ('enable_cueq', 'true'),
+                                        ('enable_cueq', 1), ('enable_oeq', True)])
+def test_mace_requires_cueq_without_hybrid_fallback(call, key, value):
+    with pytest.raises(ModelError, match=key):
+        call('MACE', PATH, {'default_dtype': 'float64', key: value})
 
 
 def test_torchsim_requires_default_dtype():

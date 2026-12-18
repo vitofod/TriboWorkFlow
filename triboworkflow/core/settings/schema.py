@@ -665,8 +665,8 @@ class MlipParams:
     is checked but not used. The types of model are those of
     ``triboworkflow.engines.mlip.registry``. The file of the model is not looked at: it is
     on the machine that runs the calculations, which is not the one that reads the settings.
-    ``type``, ``path``, ``kwargs`` and ``version`` enter the energy model of the calculations
-    as written.
+    The energy model includes the effective loader options. MACE always uses
+    cuEquivariance on ASE and TorchSim.
 
     Attributes
     ----------

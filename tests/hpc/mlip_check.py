@@ -5,12 +5,17 @@
 
 The interface workflow runs every MLIP calculation with TorchSim, in batches on one GPU
 (``docs/mlip_torchsim.md``). This script checks that path on the machine of the jobs, with
-the calculations of a run of the workflow, in three commands:
+the calculations of a run of the workflow:
 
     python mlip_check.py prepare RUN OUT [options]   # login node, venv of the package
+    python mlip_check.py benchmark RUN OUT [options] # separate cuEquivariance comparison
     bash OUT/run.sh PYTHON [CASE ...]                # in a job with one GPU
     python mlip_check.py report OUT                  # anywhere, on a copy of OUT
     python mlip_check.py compare QE_RUN MLIP_RUN     # anywhere, on copies of two runs
+
+``benchmark`` uses the prepared single points only. It compares MACE with cuEquivariance
+to an isolated e3nn reference in double precision for ASE, TorchSim and a large batch.
+Run and report it like the functional check, in its own folder.
 
 ``prepare`` reads the calculations of ``RUN``, a run of the workflow with
 ``[interface] engine = "mlip-torchsim"`` whose steps ``pes`` and ``pes_scf`` are prepared,
@@ -104,7 +109,8 @@ from triboworkflow.cli.run import RunError, load_run, system_name  # noqa: E402
 from triboworkflow.core.structures import extxyz_text, read_extxyz_text  # noqa: E402
 from triboworkflow.core.structures.model import IF_POS  # noqa: E402
 from triboworkflow.engines.mlip import ase_job, torchsim_job  # noqa: E402
-from triboworkflow.engines.mlip.ase_run import RESULT_FILE, STRUCTURE_FILE  # noqa: E402
+from triboworkflow.engines.mlip.ase_run import (CUEQ_METHOD, RESULT_FILE, STRUCTURE_FILE,
+                                               cueq_packages, file_sha256)  # noqa: E402
 from triboworkflow.execution.layout import system_dir  # noqa: E402
 
 ENGINE = 'mlip-torchsim'
@@ -117,6 +123,7 @@ GPU_FILE = 'gpu_usage.csv'
 SP_CASES = ('sp_ase', 'sp_batch', 'sp_sequence')
 RELAX_CASES = ('relax_batch', 'relax_sequence')
 CASES = (*SP_CASES, *RELAX_CASES, 'oom')
+BENCHMARKS = ('ase', 'torchsim', 'large')
 # The single points with D3, prepared for a run with [mlip.dispersion].
 D3_CASES = ('d3_batch', 'd3_sequence')
 FALLBACK_SUFFIX = '__fallback'
@@ -332,6 +339,7 @@ def run_script(cases):
     """Text of ``run.sh``: runs the cases on one GPU, timing each and sampling the GPU."""
     ase_run, torchsim_run = (shlex.quote(str(path)) for path in
                              (ase_job.EXECUTOR_PATH, torchsim_job.BATCH_EXECUTOR_PATH))
+    benchmark = shlex.quote(str(HERE / 'mlip_benchmark.py'))
     return f'''#!/bin/bash
 # Written by mlip_check.py prepare. Runs the cases of the check of the MLIP engine on one GPU.
 # usage: bash run.sh PYTHON [CASE ...]   (PYTHON: the Python of the environment of the MLIP;
@@ -358,7 +366,9 @@ for case in "${{CASES[@]}}"; do
     done
     start=$(date +%s.%N)
     status=0
-    if [ "$case" = sp_ase ]; then
+    if [[ "$case" = *_cueq || "$case" = *_e3nn ]]; then
+        "$PY" -I {benchmark} {torchsim_run} "$case" >> {LOG_FILE} 2>&1 || status=$?
+    elif [ "$case" = sp_ase ]; then
         for job in */job.json; do
             (cd "$(dirname "$job")" && $PY -I {ase_run} job.json) >> {LOG_FILE} 2>&1 || status=$?
         done
@@ -370,6 +380,43 @@ done
 [ -n "$SAMPLER" ] && kill "$SAMPLER"
 exit 0
 '''
+
+
+def benchmark(args):
+    """Prepare separate, matched e3nn and cuEquivariance single points, without D3."""
+    run_dir, out = Path(args.run).resolve(), Path(args.out).resolve()
+    settings = load_run(run_dir)
+    if settings.interface.engine != ENGINE or settings.mlip.kwargs['default_dtype'] != 'float64':
+        raise RunError('the benchmark needs mlip-torchsim with default_dtype = "float64"')
+    single = run_calculations(system_dir(run_dir, system_name(settings)), args.sp_step, 'scf')
+    if args.repeats < 1 or args.batch_size <= len(single):
+        raise ValueError(f'use at least one repeat and a batch size larger than {len(single)}')
+    mlip = dataclasses.replace(settings.mlip, dispersion=None)
+    ase_call = ase_job.job_of('scf', mlip)['model']
+    batch_call = torchsim_job.batch_of(mlip, [])['model']
+    large = [(f'copy_{i:04d}', single[i % len(single)][2]) for i in range(args.batch_size)]
+    out.mkdir(parents=True)
+    cases, calls = {}, {}
+    for backend in BENCHMARKS:
+        structures = large if backend == 'large' else [(name, text) for name, _, text in single]
+        call = ase_call if backend == 'ase' else batch_call
+        for mode in ('e3nn', 'cueq'):
+            case = f'{backend}_{mode}'
+            cases[case] = [name for name, _ in structures]
+            calls[case] = call if mode == 'cueq' else dict(
+                call, kwargs=dict(call['kwargs'], enable_cueq=False))
+            for name, text in structures:
+                directory = out / case / name
+                directory.mkdir(parents=True)
+                (directory / STRUCTURE_FILE).write_text(text, encoding='utf-8')
+    plan = {'run': str(run_dir), 'system': system_name(settings),
+            'mlip': {'type': mlip.type, 'path': mlip.path, 'kwargs': mlip.kwargs,
+                     'version': mlip.version}, 'cueq_method': CUEQ_METHOD,
+            'repeats': args.repeats, 'calls': calls, 'cases': cases, 'tolerances': TOLERANCES}
+    (out / PLAN_FILE).write_text(json.dumps(plan, indent=2) + '\n', encoding='utf-8')
+    (out / RUN_SCRIPT).write_text(run_script(list(cases)), encoding='utf-8')
+    print(f'In a job with one GPU: bash {out / RUN_SCRIPT} <python of the MLIP>')
+    return 0
 
 
 def prepare(args):
@@ -436,7 +483,7 @@ def prepare(args):
             'oom': {'source': single[0][0], 'repeat': args.oom_repeat,
                     'copies': args.oom_copies, 'atoms_per_copy': len(big),
                     'atoms': len(big) * args.oom_copies},
-            'tolerances': TOLERANCES, 'cases': names}
+            'tolerances': TOLERANCES, 'cases': names, 'cueq_method': CUEQ_METHOD}
     (out / PLAN_FILE).write_text(json.dumps(plan, indent=2) + '\n', encoding='utf-8')
     print(f'Written {out}: ' + ', '.join(f'{case} {len(n)}' for case, n in names.items())
           + f' calculations; the batch of oom has {plan["oom"]["atoms"]} atoms.')
@@ -552,7 +599,8 @@ def check_environment(rep):
         + f'; device {"; ".join(devices)}')
     dtypes = sorted({o['dtype'] for o in observed if 'dtype' in o})
     ase_dtype = (rep.plan['mlip']['kwargs'] or {}).get('default_dtype')
-    text = (f'dtype of TorchSim {", ".join(dtypes) or "not observed"} (expected '
+    source = 'MACE' if 'cueq_method' in rep.plan else 'TorchSim'
+    text = (f'dtype of {source} {", ".join(dtypes) or "not observed"} (expected '
             f'{EXPECTED_DTYPE}); default_dtype of ASE {ase_dtype} (expected {EXPECTED_ASE_DTYPE})')
     if not dtypes:
         rep.findings.add('not observed', 'environment', text)
@@ -588,6 +636,33 @@ def check_environment(rep):
     verdict = 'PROBLEM' if len(used) > 1 or len(heads) > 1 or wrong \
         else 'not observed' if missing else 'ok'
     rep.findings.add(verdict, 'environment', text)
+
+
+def check_acceleration(rep):
+    """Require the observed kernels and packages in checks prepared for cuEquivariance."""
+    if 'cueq_method' not in rep.plan:
+        return  # Historical reports have no observations of the accelerator.
+    versions = set()
+    for case in rep.results:
+        if case == QE_CASE:
+            continue
+        expected = not case.endswith('_e3nn')
+        for name, result in rep.good(case).items():
+            obs = result['observed']
+            if obs.get('enable_cueq') is not expected or obs.get('dtype') != EXPECTED_DTYPE:
+                raise ValueError(f'{case}/{name}: wrong accelerator or precision')
+            if not expected:
+                continue
+            if obs.get('cueq_method') != CUEQ_METHOD:
+                raise ValueError(f'{case}/{name}: expected cuEquivariance {CUEQ_METHOD}')
+            packages = {key: value for key, value in obs['versions'].items()
+                        if key.startswith('cuequivariance')}
+            if not any(all(packages.get(key) for key in cueq_packages(cuda)) for cuda in (12, 13)):
+                raise ValueError(f'{case}/{name}: missing cuEquivariance CUDA versions')
+            versions.add(json.dumps(packages, sort_keys=True))
+    if versions:
+        rep.findings.add('ok' if len(versions) == 1 else 'PROBLEM', 'cuEquivariance',
+                         f'{CUEQ_METHOD}, ' + ', '.join(sorted(versions)))
 
 
 def check_gpu(rep):
@@ -651,6 +726,49 @@ def compare_single_points(rep, case, reference, subject, tolerance='sp_'):
     # A stress not compared is not a stress within the tolerance.
     verdict = 'PROBLEM' if not within else 'not observed' if without_stress else 'ok'
     rep.findings.add(verdict, subject, f'{len(names)} single points: {text}')
+
+
+def check_benchmark(rep):
+    """Compare the same inputs and report median synchronized times, including slowdowns."""
+    environments = set()
+    for backend in BENCHMARKS:
+        reference, accelerated = f'{backend}_e3nn', f'{backend}_cueq'
+        first, second = rep.good(reference), rep.good(accelerated)
+        if not first or not second:
+            rep.findings.add('not observed', backend, 'missing benchmark results')
+            continue
+        if first.keys() != second.keys():
+            raise ValueError(f'{backend}: unmatched structures')
+        for name in first:
+            a, b = first[name], second[name]
+            path = rep.out / reference / name / STRUCTURE_FILE
+            if not (a['input_sha256'] == b['input_sha256'] == file_sha256(path)
+                    == file_sha256(rep.out / accelerated / name / STRUCTURE_FILE)):
+                raise ValueError(f'{backend}/{name}: different input structures')
+            atoms = len(read_extxyz_text(path.read_text(encoding='utf-8')))
+            for result in (a, b):
+                obs = result['observed']
+                versions = obs['versions']
+                environments.add((obs['device'], versions['torch'], versions['mace-torch'],
+                                  versions['torch-sim-atomistic'], versions['atombatch']))
+                for key, shape in (('energy', ()), ('forces', (atoms, 3)), ('stress', (3, 3))):
+                    values = _array(result, key)
+                    if values is None or values.shape != shape or not np.isfinite(values).all():
+                        raise ValueError(f'{backend}/{name}: invalid {key}')
+        if len(environments) != 1:
+            raise ValueError('the benchmark requires the same device and software versions')
+        compare_single_points(rep, accelerated, reference, f'{backend} cuEq/e3nn')
+        times = []
+        for case, results in ((reference, first), (accelerated, second)):
+            samples = np.asarray(next(iter(results.values()))['batch_seconds'])
+            if (samples.shape != (rep.plan['repeats'],) or not np.isfinite(samples).all()
+                    or np.any(samples <= 0)):
+                raise ValueError(f'{case}: invalid times')
+            times.append(float(np.median(samples)))
+        rep.findings.add('note', 'times', f'{backend}, {len(first)} structures, median '
+                         f'e3nn {times[0]:.6g} s, cuEq {times[1]:.6g} s, '
+                         f'speedup x{times[0] / times[1]:.3f}, '
+                         f'wall {rep.wall(reference)} / {rep.wall(accelerated)} s')
 
 
 def _model_calls(rep, case):
@@ -889,18 +1007,20 @@ def outcome(findings):
 def make_report(out):
     """The checks of the folder of a check, without printing."""
     rep = CheckReport(out)
-    for subject, check, args in (('cases', check_failures, ()),
-                                 ('environment', check_environment, ()),
-                                 ('gpu', check_gpu, ()),
-                                 ('sp TorchSim/ASE', compare_single_points,
-                                  ('sp_batch', 'sp_ase', 'sp TorchSim/ASE')),
-                                 ('sp batch/sequence', compare_single_points,
-                                  ('sp_batch', 'sp_sequence', 'sp batch/sequence')),
-                                 ('times', check_times, ()),
-                                 ('relax', check_relaxations, ()),
-                                 ('oom', check_memory, ()),
-                                 ('d3', check_dispersion, ()),
-                                 (QE_SUBJECT, check_qe_geometries, ())):
+    common = (('cases', check_failures, ()), ('environment', check_environment, ()),
+              ('gpu', check_gpu, ()), ('cuEquivariance', check_acceleration, ()))
+    protocol = (('sp TorchSim/ASE', compare_single_points,
+                 ('sp_batch', 'sp_ase', 'sp TorchSim/ASE')),
+                ('sp batch/sequence', compare_single_points,
+                 ('sp_batch', 'sp_sequence', 'sp batch/sequence')),
+                ('times', check_times, ()),
+                ('relax', check_relaxations, ()),
+                ('oom', check_memory, ()),
+                ('d3', check_dispersion, ()),
+                (QE_SUBJECT, check_qe_geometries, ()))
+    if 'calls' in rep.plan:
+        protocol = (('benchmark', check_benchmark, ()),)
+    for subject, check, args in common + protocol:
         try:
             check(rep, *args)
         except Exception as error:  # a malformed file: reported, not hidden
@@ -1348,6 +1468,12 @@ def main(argv=None):
                    '(default 200)')
     p.add_argument('--qe-run', help='a run of pw.x of the same interface: adds the case '
                    f'{QE_CASE}, the single points of the MLIP on its relaxed geometries')
+    p = sub.add_parser('benchmark', help='prepare the cuEquivariance comparison on one GPU')
+    p.add_argument('run', help='mlip-torchsim run with the single points prepared')
+    p.add_argument('out', help='new folder of the comparison')
+    p.add_argument('--sp-step', default='pes_scf')
+    p.add_argument('--repeats', type=int, default=5, help='timed evaluations after warm-up')
+    p.add_argument('--batch-size', type=int, default=64, help='structures in the large batch')
     p = sub.add_parser('report', help='what the files of a check tell, with verdicts')
     p.add_argument('out', help='folder of the check, after run.sh')
     p = sub.add_parser('compare', help='indicators of one interface with pw.x and with the '
@@ -1356,7 +1482,8 @@ def main(argv=None):
     p.add_argument('mlip_run', help='folder of the run with the MLIP')
     args = parser.parse_args(argv)
     try:
-        return {'prepare': prepare, 'report': report, 'compare': compare}[args.command](args)
+        return {'prepare': prepare, 'benchmark': benchmark, 'report': report,
+                'compare': compare}[args.command](args)
     except (OSError, ValueError, RunError) as error:  # settings, runs, files of the check
         print(f'Error: {error}', file=sys.stderr)
         return 1

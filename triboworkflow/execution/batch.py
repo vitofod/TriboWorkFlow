@@ -127,6 +127,9 @@ def _claim(worker, launch, max_seconds, model):
     try:
         record = worker._next_attempt(launch)
         if record is not None:
+            if (record.energy_model.get('cueq_method') != engine.CUEQ_METHOD
+                    or record.energy_model['kwargs'].get('enable_cueq') is not True):
+                raise WorkerError('prepare the calculation again with mandatory cuEquivariance')
             if model is not None and record.energy_model != model:
                 raise WorkerError('its energy model is not the one of the other calculations of '
                                   'the batch')

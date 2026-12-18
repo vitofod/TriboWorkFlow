@@ -460,6 +460,49 @@ last SCF cycle of `output.pwo`. The energies of calculations in different
 states are not comparable, so the indicators built on them may not describe
 one state; the note is a diagnostic and does not decide the verdict.
 
+### cuEquivariance benchmark
+
+Use a run with prepared `pes_scf` inputs, MACE-OMAT-0 and
+`default_dtype = "float64"`. A single real interface such as Fe/Fe is
+sufficient. Install the [GPU dependencies](mlip_torchsim.md#cuequivariance)
+first. Set `RUN` to the run directory and `OUT` to a new directory.
+
+```bash
+# Login node, workflow environment
+python "$REPO/tests/hpc/mlip_check.py" benchmark "$RUN" "$OUT" --batch-size 64 --repeats 5
+
+# Inside a job with one GPU, using the MLIP environment
+bash "$OUT/run.sh" "$MLIP_PYTHON"
+
+# Workflow environment, also on a local copy of OUT
+python "$REPO/tests/hpc/mlip_check.py" report "$OUT"
+```
+
+This comparison runs separately from `prepare`. Only the benchmark loads
+an e3nn reference. The six cases run in separate processes, without D3.
+
+| Pair | Work per evaluation |
+|---|---|
+| `ase_e3nn`, `ase_cueq` | All sites evaluated sequentially through ASE, with the model loaded once |
+| `torchsim_e3nn`, `torchsim_cueq` | The same sites in one TorchSim call |
+| `large_e3nn`, `large_cueq` | The same structures repeated cyclically to fill one larger TorchSim call |
+
+Use a batch larger than the number of sites that fits in memory on both
+paths. The benchmark keeps the batch size fixed. If it runs out of memory,
+prepare a smaller pair in a new directory. Each case warms up twice and
+times complete evaluations with CUDA synchronization. The report gives the
+median and the ratio of e3nn to cuEq time. A ratio above one means a
+speedup. Wall times include imports, conversion, warm-up and writing.
+Repeat in a new folder with the order reversed before drawing conclusions
+about speed. Pass the six case names to `run.sh` after `"$MLIP_PYTHON"`.
+
+The report checks file hashes, head, precision, observed accelerator,
+versions and GPU. It compares the final single points for each pair.
+Maximum absolute differences must be at most **1e-6 eV** in total energy,
+**1e-5 eV/Å** per force component and **1e-6 eV/Å³** per stress component.
+The speed ratio is reported independently of these limits. Even a passing
+comparison keeps e3nn energies separate from production energies.
+
 ## What to copy back
 
 For each run: the run folder without `OUT/`, e.g. `rsync -a --exclude OUT/

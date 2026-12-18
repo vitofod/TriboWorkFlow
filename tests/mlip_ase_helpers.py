@@ -10,6 +10,7 @@ metals, created from the same ``{'factory', 'args', 'kwargs'}`` call that descri
 
 import json
 import time
+from types import SimpleNamespace
 
 import numpy as np
 from ase.build import fcc111
@@ -21,6 +22,18 @@ from triboworkflow.engines.mlip import ase_run
 
 EMT_CALL = {'factory': 'ase.calculators.emt:EMT', 'args': [], 'kwargs': {}}
 FAKE_DEVICE = {'torch': '0.0-test', 'device': 'cuda:0 test GPU'}
+CUEQ_VERSIONS = {name: '0.10.0' for name in ('cuequivariance', 'cuequivariance-torch',
+                                             'cuequivariance-ops-cu12',
+                                             'cuequivariance-ops-torch-cu12')}
+
+
+def mace_network(heads=('default',), methods=('uniform_1d', 'uniform_1d')):
+    """Shape of a converted MACE network, with no MLIP dependencies."""
+    layer = SimpleNamespace
+    parameter = SimpleNamespace(dtype='torch.float64', device=SimpleNamespace(type='cuda'))
+    return SimpleNamespace(heads=list(heads), parameters=lambda: iter([parameter]),
+                           interactions=[layer(conv_tp=layer(conv_tp=layer(method=method)))
+                                         for method in methods])
 
 
 def helper_call(name, **kwargs):

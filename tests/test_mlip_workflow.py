@@ -30,6 +30,7 @@ from triboworkflow.engines.mlip import ase_run
 from triboworkflow.execution import batch, layout, preparation
 from triboworkflow.execution.archive import archive_attempt
 from triboworkflow.execution.jobs import Launch, Manifest, read_manifest, write_job
+from triboworkflow.execution.parsing import parse_mlip_calculation
 from triboworkflow.execution.policy import LaunchSetup, decide
 from triboworkflow.execution.reconcile import Reconciler
 from triboworkflow.execution.scheduler import JobScheduler
@@ -59,6 +60,10 @@ SETUP = LaunchSetup(COMMAND, None)
     ({'mlip': DELETE}, 'mlip', 'required with engine'),
     ({'mlip.version': DELETE}, 'mlip.version', 'required with engine'),
     ({'mlip.kwargs': {}}, 'mlip.kwargs', 'requires default_dtype'),
+    ({'mlip.kwargs': {'default_dtype': 'float64', 'enable_cueq': False}},
+     'mlip.kwargs', 'enable_cueq'),
+    ({'mlip.kwargs': {'default_dtype': 'float64', 'enable_oeq': True}},
+     'mlip.kwargs', 'enable_oeq'),
     ({'mlip.type': 'MACE_MP'}, 'mlip.type', 'not available with the backend'),
     ({'mlip.type': 'DP'}, 'mlip.type', 'not available with the backend'),
     ({'execution.engines': {ENGINE: {'max_active': True}}},
@@ -182,6 +187,7 @@ def executor(monkeypatch, *, stop_after=None, error=None, version=MODEL['version
                 result = ase_run.run_job(job_path, calculator=EMT(),
                                          device={'torch': 'test', 'device': 'cpu'})
                 result['observed']['versions']['mace-torch'] = version
+                result['observed'].update(enable_cueq=True, cueq_method='uniform_1d')
             else:
                 result = {'ok': False, 'error': error}
             ase_run.write_result(job_path.parent / 'result.json', result)
@@ -244,8 +250,44 @@ def test_worker_uses_the_prepared_record_to_select_dispersion(run, monkeypatch, 
     assert worker(manifest).run() == [(SYSTEM, calc_id, 'ran')]
     assert len(launches) == 1
     _, payload, _ = launches[0]
+    assert payload['model']['kwargs']['enable_cueq'] is True
+    assert model['kwargs']['enable_cueq'] is True and model['cueq_method'] == 'uniform_1d'
     assert payload['dispersion'] == model.get('dispersion')
     assert record(run, calc_id).is_complete
+
+
+def test_legacy_batch_cannot_run_with_a_different_accelerator(run, monkeypatch):
+    use_mlip(run)
+    calc_id, *_ = StaticPesStep().prepare(run, SYSTEM)
+    item = record(run, calc_id)
+    previous = dict(item.energy_model)
+    del previous['cueq_method']
+    write_record(layout.system_dir(run, SYSTEM), dataclasses.replace(item, energy_model=previous))
+    launches = executor(monkeypatch)
+    manifest = group(run, 'pes_scf', initial_launches([calc_id]))
+    assert worker(manifest).run() == [(SYSTEM, calc_id, 'error')]
+    assert not launches and not (calc_path(run, calc_id) / 'claim').exists()
+    assert not record(run, calc_id).attempts
+
+
+def test_reconciliation_requires_the_convolution_in_the_record(run, monkeypatch):
+    use_mlip(run)
+    calc_id, *_ = StaticPesStep().prepare(run, SYSTEM)
+    executor(monkeypatch)
+    worker(group(run, 'pes_scf', initial_launches([calc_id]))).run()
+    item = record(run, calc_id)
+    assert item.observed['enable_cueq'] is True
+    directory = calc_path(run, calc_id)
+    result = json.loads((directory / 'result.json').read_text())
+    del result['observed']['cueq_method']
+    ase_run.write_result(directory / 'result.json', result)
+    parsed, _ = parse_mlip_calculation(directory, item.energy_model)
+    assert parsed.parsing == 'failed' and 'cuEquivariance' in parsed.reason
+    previous = dict(item.energy_model)
+    del previous['cueq_method']
+    del result['observed']['enable_cueq']
+    ase_run.write_result(directory / 'result.json', result)
+    assert parse_mlip_calculation(directory, previous)[0].parsing == 'ok'
 
 
 def test_mlip_chain_and_report(run, monkeypatch):
@@ -321,7 +363,9 @@ def test_energies_from_different_mlip_models_or_engines_are_incompatible():
                                status=Status('ended', 'n/a', 'n/a', 'ok'), energy_model=model,
                                observed={'version': MODEL['version']})
     check_energy_model([mlip, mlip])
-    for other in (qe, dataclasses.replace(mlip, energy_model=dict(model, path='/models/other.model')),
+    accelerated = dict(model, cueq_method='uniform_1d', kwargs=dict(model['kwargs'], enable_cueq=True))
+    for other in (qe, dataclasses.replace(mlip, energy_model=accelerated),
+                  dataclasses.replace(mlip, energy_model=dict(model, path='/models/other.model')),
                   dataclasses.replace(mlip, energy_model=dict(model, kwargs={'default_dtype': 'float32'}))):
         with pytest.raises(StoreError, match='energy model'):
             check_energy_model([mlip, other])

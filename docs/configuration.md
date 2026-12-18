@@ -278,7 +278,7 @@ and `check` lists it among the sections not used.
 |---|---|---|---|
 | `type` | str | R | `DP`, `MACE` or `MACE_MP`, written whole and with its case |
 | `path` | str | R | absolute path of the model file on the machine that runs the calculations: it starts with `/` |
-| `kwargs` | table | `{}` | keyword arguments of the function that loads the model, passed as written |
+| `kwargs` | table | `{}` | model loader options, in addition to the GPU and cuEquivariance settings supplied by the workflow |
 | `version` | str | — (R with an MLIP engine) | version of the package that loads the model, `major.minor` (every `major.minor.x`) or `major.minor.patch`; it enters the energy model and is compared with the version the executor finds |
 | `fmax` | float | `0.01` | eV/Å: a relaxation stops when no force on an atom is larger; > 0 |
 | `maxsteps` | int | `500` | largest number of steps of a relaxation; ≥ 1 |
@@ -326,9 +326,11 @@ The foundation models of MACE, their heads and which of them take D3 are in
   the path reaches the loader (`model_path`, `model`), are refused in
   `kwargs`, since the loader would receive them twice. The keys of another
   type are not refused: `DP` takes neither of them from the workflow.
-- **`kwargs` is passed as written**, after what the workflow sets, and is
-  never completed with defaults. `head` of MACE reaches the loader only if it
-  is written in `kwargs`; no head is chosen otherwise.
+- **cuEquivariance is required for MACE** with ASE and TorchSim. Leave
+  `enable_cueq` out of `kwargs`. The workflow sets it to `true` for every
+  calculation. It rejects `enable_cueq = false` and `enable_oeq = true`.
+  The remaining options reach the loader as written. See
+  [GPU environment](mlip_torchsim.md#cuequivariance).
 - **Heads.** Each head of a model with several heads is trained on another
   level of theory, so the head is never chosen for the user: with more than
   one head, `head` must be written in `kwargs` and be one of the heads of the
@@ -444,13 +446,13 @@ combined with others.
 
 With `engine = "mlip-torchsim"`:
 
-- **Energy model:** the backend (`torchsim`) and `type`, `path`, `kwargs`
-  and `version` of `[mlip]`; with `[mlip.dispersion]`, also `dispersion`:
-  the D3 as the executor creates it (its class, s6, a1, s8, a2, cutoff and
-  the file of the tables). The energies of two models, of the same model
-  with another `default_dtype`, or with and without D3, are never combined;
-  nor are those of an MLIP and of pw.x. Without `[mlip.dispersion]` the
-  energy model is the one of the earlier versions.
+- **Energy model.** The record contains the backend (`torchsim`), `type`,
+  `path`, `version`, effective `kwargs` (including `enable_cueq = true`) and
+  `cueq_method = "uniform_1d"`. With D3 it also contains `dispersion`
+  (class, s6, a1, s8, a2, cutoff and file of the tables). Changes to the
+  accelerator, precision, model or dispersion invalidate reuse. Start a
+  new run for inputs prepared before mandatory cuEquivariance. Previously
+  computed energies stay separate, even if an old job requested cuEq.
 - **Fingerprint:** the engine, the energy model, the calculation type, the
   structure as written in `structure_in.extxyz` (cell, elements, positions,
   `move_mask`), `fmax` and the optimizers. `maxsteps` is outside it, as

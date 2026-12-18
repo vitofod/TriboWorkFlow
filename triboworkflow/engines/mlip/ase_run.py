@@ -55,7 +55,7 @@ structure of the previous one, with the constraints of ``structure_in.extxyz``.
   constraints not applied): the workflow does not need them;
 - ``observed``: versions of the libraries, device, path of the model as resolved and the
   SHA-256 of its file (``model_sha256``); for a calculator with heads (MACE), the heads of
-  the model (``heads``) and the one used (``head``);
+  the model (``heads``), the one used (``head``), precision and verified cuEquivariance method;
 - ``elapsed``: seconds.
 
 Heads: a model with more than one head (e.g. MACE-MH-1) gives the energies of a different
@@ -108,6 +108,7 @@ STRUCTURE_FILE = 'structure_in.extxyz'
 LAST_STRUCTURE_FILE = 'structure_last.extxyz'
 LOG_FILE = 'optimizer.log'
 RESULT_FILE = 'result.json'
+CUEQ_METHOD = 'uniform_1d'
 
 # Message of the error that BFGSLineSearch raises when its line search finds no step.
 LINE_SEARCH_FAILED = 'LineSearch failed!'
@@ -153,6 +154,89 @@ def load_calculator(call):
     module_name, function_name = call['factory'].split(':')
     factory = getattr(importlib.import_module(module_name), function_name)
     return factory(*call['args'], **call['kwargs'])
+
+
+def cueq_packages(cuda):
+    """Names of the cuEquivariance distributions for a CUDA major version."""
+    return ('cuequivariance', 'cuequivariance-torch',
+            f'cuequivariance-ops-cu{cuda}', f'cuequivariance-ops-torch-cu{cuda}')
+
+
+def cueq_versions():
+    """Import the CUDA extension before MACE can silently choose a slower implementation."""
+    import torch
+
+    cuda = torch.version.cuda.split('.')[0]
+    versions = {name: version_of(name) for name in cueq_packages(cuda)}
+    missing = [name for name, version in versions.items() if not version]
+    if missing:
+        raise ImportError(f'MACE requires cuEquivariance for CUDA {cuda}. Missing in the MLIP '
+                          f'environment: {", ".join(missing)}')
+    try:
+        importlib.import_module('cuequivariance_ops_torch')
+        importlib.import_module('cuequivariance_torch')
+    except (ImportError, OSError, RuntimeError) as error:
+        raise ImportError(f'Cannot load cuEquivariance for torch {torch.__version__} '
+                          f'(CUDA {torch.version.cuda}). Check the CUDA wheels and cuBLAS: '
+                          f'{error}') from error
+    return versions
+
+
+def load_mace(call, loader):
+    """Load MACE and verify the actual CUDA convolutions before accepting any result.
+
+    Parameters
+    ----------
+    call : dict
+        Model call from the job or batch.
+    loader : callable
+        ASE calculator or TorchSim model loader.
+
+    Returns
+    -------
+    object, dict
+        Loaded calculator or model, and the observations shared by its calculations.
+    """
+    kwargs = call['kwargs']
+    if kwargs.get('enable_cueq') is not True or kwargs.get('enable_oeq', False) is not False:
+        raise ValueError('MACE requires cuEquivariance alone. Prepare the job again.')
+    versions = cueq_versions()
+    try:
+        loaded = loader(call)
+    except (ImportError, OSError, RuntimeError, ValueError) as error:
+        raise RuntimeError('MACE loading or cuEquivariance conversion failed. '
+                           f'Hybrid fallback is disabled: {error}') from error
+
+    # mace_mp with dispersion returns an ASE SumCalculator.
+    parts = getattr(getattr(loaded, 'mixer', None), 'calcs', [loaded])
+    candidates = [part for part in parts if hasattr(part, '_enable_cueq')]
+    if len(candidates) != 1:
+        raise RuntimeError('Cannot verify cuEquivariance on the loaded MACE calculator')
+    mace = candidates[0]
+    # MACE can leave _enable_cueq true and turn _enable_oeq on after a failed conversion.
+    if getattr(mace, '_enable_oeq', None) is not False:
+        raise RuntimeError('MACE cuEquivariance conversion failed: OpenEquivariance hybrid '
+                           'fallback or unknown backend')
+    if mace._enable_cueq is not True:
+        raise RuntimeError('MACE did not enable cuEquivariance')
+    models = mace.models if hasattr(mace, 'models') else [mace.model]
+    if not models:
+        raise RuntimeError('No MACE model to verify for cuEquivariance')
+    dtype = kwargs.get('default_dtype', kwargs.get('dtype'))
+    for model in models:
+        parameter = next(model.parameters())
+        if parameter.device.type != 'cuda' or str(parameter.dtype) != f'torch.{dtype}':
+            raise RuntimeError(f'Expected cuEquivariance on CUDA with {dtype}, '
+                               f'found {parameter.device} with {parameter.dtype}')
+        # MACE 0.3.17 wraps each SegmentedPolynomial in CueqConvFusionWrapper.
+        try:
+            methods = {layer.conv_tp.conv_tp.method for layer in model.interactions}
+        except AttributeError as error:
+            raise RuntimeError('Cannot verify MACE cuEquivariance convolutions') from error
+        if methods != {CUEQ_METHOD}:
+            raise RuntimeError(f'MACE did not build cuEquivariance {CUEQ_METHOD} convolutions')
+    return loaded, {'enable_cueq': True, 'cueq_method': CUEQ_METHOD, 'dtype': str(parameter.dtype),
+                    'versions': versions}
 
 
 def check_head(heads, head):
@@ -391,7 +475,11 @@ def run_job(job_path, calculator=None, started=None, device=None):
     model_observed = {}
     if calculator is None:
         model_observed['model_sha256'] = file_sha256(job['model_path'])
-        calculator = load_calculator(job['model'])
+        if job['package'] == 'mace-torch' or job['model']['factory'].startswith('mace.'):
+            calculator, observed = load_mace(job['model'], load_calculator)
+            model_observed.update(observed)
+        else:
+            calculator = load_calculator(job['model'])
         heads = calculator_heads(calculator)
         if heads is not None:
             model_observed['head'] = check_head(heads, job['model']['kwargs'].get('head'))
@@ -414,6 +502,7 @@ def run_job(job_path, calculator=None, started=None, device=None):
     result['elapsed'] = time.monotonic() - started
     versions = {'python': sys.version.split()[0], 'ase': ase.__version__,
                 job['package']: version_of(job['package']), 'torch': device['torch']}
+    versions.update(model_observed.pop('versions', {}))
     result['observed'] = {'versions': versions, 'device': device['device'],
                           'model_path': os.path.realpath(job['model_path']), **model_observed}
     return result

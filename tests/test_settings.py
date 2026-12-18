@@ -293,7 +293,7 @@ def test_mlip_integer_fmax_is_a_float():
 
 
 def test_mlip_kwargs_are_kept_as_written():
-    kwargs = {'default_dtype': 'float64', 'enable_cueq': False, 'cutoff': 5, 'scale': 0.5,
+    kwargs = {'default_dtype': 'float64', 'enable_cueq': True, 'cutoff': 5, 'scale': 0.5,
               'head': 'Omat24'}
     settings = settings_from_dict(edited(WORKFLOW, {'mlip': {**MLIP, 'kwargs': kwargs}}))
     assert settings.mlip.kwargs == kwargs

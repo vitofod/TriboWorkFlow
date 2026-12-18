@@ -14,6 +14,7 @@ import json
 import pathlib
 import subprocess
 import sys
+from types import SimpleNamespace
 
 import ase
 import numpy as np
@@ -72,6 +73,43 @@ def test_single_point(tmp_path):
     assert result['symbols'] == ['Cu'] * 12
     assert np.allclose(result['cell'], reference.cell[:], atol=1e-12)
     assert not (tmp_path / ase_run.LOG_FILE).exists()
+
+
+@pytest.mark.parametrize('wrapped', [True, False])
+def test_ase_checks_every_mace_model_before_evaluation(tmp_path, monkeypatch, wrapped):
+    mace = EMT()
+    mace._enable_cueq, mace._enable_oeq = True, False
+    mace.models = [helpers.mace_network(), helpers.mace_network()]
+    calculator = SumCalculator([mace, EMT()]) if wrapped else mace
+    monkeypatch.setattr(ase_run, 'load_calculator', lambda call: calculator)
+    monkeypatch.setattr(ase_run, 'cueq_versions', lambda: helpers.CUEQ_VERSIONS)
+    call = {'factory': 'mace.calculators:MACECalculator', 'args': [],
+            'kwargs': {'enable_cueq': True, 'default_dtype': 'float64'}}
+    job = dict(calculation='scf', model=call, package='mace-torch')
+    observed = run(tmp_path, slab(), **job)['observed']
+    assert observed['enable_cueq'] is True and observed['cueq_method'] == 'uniform_1d'
+    assert observed['dtype'] == 'torch.float64'
+    assert helpers.CUEQ_VERSIONS.items() <= observed['versions'].items()
+    mace.models[-1] = helpers.mace_network(methods=('uniform_1d', 'naive'))
+    failed = run(tmp_path, slab(), **job)
+    assert not failed['ok'] and 'uniform_1d' in failed['error']
+    del call['kwargs']['enable_cueq']
+    assert 'Prepare the job again' in run(tmp_path, slab(), **job)['error']
+
+
+def test_cueq_requires_importable_kernels_for_the_torch_build(monkeypatch):
+    torch = SimpleNamespace(version=SimpleNamespace(cuda='12.6'), __version__='2.8.0+cu126')
+    monkeypatch.setitem(sys.modules, 'torch', torch)
+    monkeypatch.setattr(ase_run, 'version_of', lambda name: None)
+    with pytest.raises(ImportError, match='cuequivariance-ops-torch-cu12'):
+        ase_run.cueq_versions()
+    monkeypatch.setattr(ase_run, 'version_of', helpers.CUEQ_VERSIONS.get)
+    monkeypatch.setitem(sys.modules, 'cuequivariance_ops_torch', None)
+    with pytest.raises(ImportError, match='cuBLAS'):
+        ase_run.cueq_versions()
+    for name in ('cuequivariance_ops_torch', 'cuequivariance_torch'):
+        monkeypatch.setitem(sys.modules, name, SimpleNamespace())
+    assert ase_run.cueq_versions() == helpers.CUEQ_VERSIONS
 
 
 def test_observed(tmp_path):

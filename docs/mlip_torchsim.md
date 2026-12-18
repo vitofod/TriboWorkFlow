@@ -116,11 +116,12 @@ any model of MACE, such as the foundation model MACE-OMAT-0 (see
 
 ```text
 torch_sim.models.mace.MaceModel(model=<path>, device=cuda, dtype=<default_dtype>,
-                                compute_forces=True, compute_stress=True, **kwargs)
+                                compute_forces=True, compute_stress=True,
+                                enable_cueq=True, **kwargs)
 ```
 
-- `kwargs` are those of `[mlip]` ([configuration.md](configuration.md)),
-  the same as with ASE, passed as written and never completed.
+- The loader receives the [model options](configuration.md) supplied in
+  `[mlip].kwargs` in addition to the fixed settings shown above.
 - `default_dtype` is required, as with ASE, because it changes the
   energies. It reaches the model as `dtype` (`"float64"` →
   `torch.float64`).
@@ -133,8 +134,10 @@ torch_sim.models.mace.MaceModel(model=<path>, device=cuda, dtype=<default_dtype>
   calculation, if the model has more than one head and `head` is not
   written, or if `head` is not one of them. Otherwise TorchSim would
   take the head called `default` or the first, with a warning only.
-- Options that change the kernels, such as `enable_cueq`, are off
-  unless `kwargs` turns them on.
+- [cuEquivariance](#cuequivariance) is always active. No TOML option is needed.
+  The executor checks the converted network before adding D3. If MACE
+  falls back to OpenEquivariance or a convolution lacks the required
+  kernel, the whole batch fails before the first evaluation.
 - The neighbor list is the default of `MaceModel` (`torchsim_nl` of
   TorchSim). It runs the one of nvalchemi-toolkit-ops, on Warp, whenever
   that package can be imported, and `torch-sim-atomistic` 0.7.0 always
@@ -223,7 +226,8 @@ and the constraints are those of ASE, as without D3.
    `observed` it records:
    - `versions`: python, ase, the package of the model and torch, as for
      ASE, plus `torch-sim-atomistic`, `atombatch`,
-     `nvalchemi-toolkit-ops` and `warp-lang`;
+     `nvalchemi-toolkit-ops`, `warp-lang` and the cuEquivariance packages
+   - `enable_cueq` (true) and `cueq_method` (`uniform_1d`)
    - `dtype` of the model, e.g. `torch.float64`;
    - `heads` of the model and `head` used;
    - `model_sha256`, and with D3 `dispersion_path` (as resolved) and
@@ -346,7 +350,8 @@ These are the versions it was written for:
 |---|---|
 | Python | ≥ 3.12 |
 | `torch` | with CUDA |
-| `mace-torch` | ≥ 0.3.16 (`MaceTorchSimModel`), e.g. 0.3.17 |
+| `mace-torch` | 0.3.17 for the cuEquivariance checks |
+| cuEquivariance | four matching packages, see [cuEquivariance](#cuequivariance) |
 | `torch-sim-atomistic` | 0.7.0 |
 | `atombatch` | 0.2.3 |
 | `ase` | 3.26.0, as the workflow |
@@ -360,7 +365,51 @@ without an upper bound. Its extra `[torch]` asks for `torch>=2.8.0` at
 `nvalchemi-toolkit-ops` a version that accepts it. Its version and that of
 `warp-lang` are recorded in `observed`.
 
-**CUDA driver.** Two libraries use the GPU of a job, `torch` and Warp,
+### cuEquivariance
+
+The workflow enables cuEquivariance for MACE on both ASE and TorchSim.
+Keep `kwargs = { default_dtype = "float64" }` for MACE-OMAT-0. The GPU
+environment needs the matching PyTorch frontend and CUDA kernels.
+
+For Linux x86_64, Python 3.12, PyTorch 2.8.0+cu126 and MACE 0.3.17, use
+[the CUDA 12 requirements](../envs/mlip/cueq-cu12.txt) in the MLIP environment.
+Set `MLIP_PYTHON` to its Python executable and `REPO` to the checkout.
+Check the proposed changes before installing. These commands use package
+metadata only on the login node.
+
+```bash
+"$MLIP_PYTHON" -m pip install --dry-run -r "$REPO/envs/mlip/cueq-cu12.txt"
+"$MLIP_PYTHON" -m pip install -r "$REPO/envs/mlip/cueq-cu12.txt"
+"$MLIP_PYTHON" -m pip check
+"$MLIP_PYTHON" -I - <<'PY'
+from importlib.metadata import version
+for name in ("torch", "mace-torch", "nvidia-cublas-cu12", "cuequivariance",
+             "cuequivariance-torch", "cuequivariance-ops-cu12",
+             "cuequivariance-ops-torch-cu12"):
+    print(name, version(name))
+PY
+```
+
+The four packages at 0.10.0 satisfy the
+[MACE 0.3.17 requirements](https://github.com/ACEsuit/mace/blob/v0.3.17/setup.cfg).
+Choose the CUDA family of the PyTorch build. Loading a newer driver
+for Warp leaves a `cu126` build on CUDA 12. Package resolution alone cannot
+verify that cuBLAS and the compiled extension load on the compute node.
+In a one-GPU job check the imports and then run the
+[paired benchmark](hpc_check.md#cuequivariance-benchmark).
+
+```bash
+"$MLIP_PYTHON" -I -c 'import torch, cuequivariance_ops_torch, cuequivariance_torch
+print(torch.version.cuda, torch.cuda.get_device_name())'
+```
+
+Use a new run directory when moving from an older environment. A worker
+refuses jobs prepared without the mandatory kernel identity. Historical
+results are still readable.
+
+### CUDA driver
+
+Two libraries use the GPU of a job, `torch` and Warp,
 and each needs an NVIDIA driver recent enough for the CUDA version it was
 built with:
 
@@ -398,6 +447,9 @@ you trust; the SHA-256 recorded in each calculation identifies the file
 used. The tables of D3 are loaded with `weights_only=True`.
 
 ## What has been run
+
+The following results predate mandatory cuEquivariance. They describe the
+e3nn baseline. The new path still needs validation and timing on a GPU.
 
 These modules have been run on one NVIDIA A100 (64 GB) with Python 3.12,
 `torch` 2.8.0 (`cu126`), `mace-torch` 0.3.17, `torch-sim-atomistic` 0.7.0,

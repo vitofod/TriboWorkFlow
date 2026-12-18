@@ -24,8 +24,9 @@ from the last structure it reached (``start_structure_text``), with the constrai
 ``structure_in.extxyz``, which never changes.
 
 Energy model (``energy_model``): ``backend`` (``'torchsim'``), and ``type``, ``path``,
-``kwargs`` and ``version`` of ``[mlip]`` as written; ``kwargs`` holds ``default_dtype``; and,
-with ``[mlip.dispersion]``, the DFT-D3 added to the model. The files of the model and of the
+``kwargs`` and ``version`` of ``[mlip]``, with mandatory cuEquivariance and its convolution
+method. ``kwargs`` holds ``default_dtype`` and ``enable_cueq=True``. The model also includes
+DFT-D3 when configured in ``[mlip.dispersion]``. The files of the model and of the
 tables of D3 are not digested here: they are on the machine that runs the calculations. The
 executor observes the version of the package of the model, written in ``observed`` with as
 many components as the version expected (``observed_version``) and compared; the other values
@@ -63,7 +64,7 @@ from triboworkflow.engines.qe.pwi import calculation_for
 from triboworkflow.engines.qe.results import Parsed, observed_version
 
 from .ase_job import ase_status, parse_result
-from .ase_run import LAST_STRUCTURE_FILE, LOG_FILE, STRUCTURE_FILE
+from .ase_run import CUEQ_METHOD, LAST_STRUCTURE_FILE, LOG_FILE, STRUCTURE_FILE
 from .registry import torchsim_dispersion_call
 from .torchsim_job import BATCH_EXECUTOR_PATH, BATCH_FILE, JOB_FILE, job_of
 
@@ -95,15 +96,16 @@ def energy_model(settings):
     Returns
     -------
     dict
-        ``backend``, and ``type``, ``path``, ``kwargs`` and ``version`` of ``[mlip]``; with
+        Backend, model, effective options and required convolution method. With
         ``[mlip.dispersion]``, also ``dispersion``: the DFT-D3 as the executor creates it
         (``registry.torchsim_dispersion_call``: model, parameters, cutoff, file of the
-        tables). Without it the key is absent, so the energy model of a run without D3 is
-        unchanged.
+        tables). Without it the key is absent.
     """
     mlip = settings.mlip
+    # Older records could request cuEq and still run a hybrid model.
     model = {'backend': BACKEND, 'type': mlip.type, 'path': mlip.path,
-             'kwargs': copy.deepcopy(mlip.kwargs), 'version': mlip.version}
+             'kwargs': dict(copy.deepcopy(mlip.kwargs), enable_cueq=True),
+             'cueq_method': CUEQ_METHOD, 'version': mlip.version}
     if mlip.dispersion is not None:
         model['dispersion'] = torchsim_dispersion_call(mlip.dispersion.parameters)
     return model
@@ -373,6 +375,11 @@ def parse(path, structure, energy_model):
     if parsed.parsing != 'ok':
         return parsed, None
     observed = dict(parsed.observed)
+    if 'cueq_method' in energy_model:
+        if (observed.get('enable_cueq') is not True
+                or observed.get('cueq_method') != energy_model['cueq_method']):
+            return Parsed('failed', reason='the result does not confirm the requested '
+                          'cuEquivariance convolution method'), None
     printed = observed.get('versions', {}).get(job['package'])
     observed['version'] = (None if printed is None
                            else observed_version(printed, energy_model.get('version')))

@@ -17,7 +17,7 @@ from ase.calculators.emt import EMT
 from ase.io import read
 from ase.units import GPa
 
-from mlip_ase_helpers import FAKE_DEVICE, run, slab
+from mlip_ase_helpers import CUEQ_VERSIONS, FAKE_DEVICE, mace_network, run, slab
 from triboworkflow.core.settings.schema import MlipDispersion, MlipParams
 from triboworkflow.core.store import fingerprint
 from triboworkflow.core.structures import extxyz_text, read_structure
@@ -31,11 +31,17 @@ MOVE_MASK = [[0, 0, 0]] * 4 + [[0, 0, 1]] * 4 + [[1, 1, 1]] * 4
 
 
 @pytest.fixture
-def runner():
+def runner(monkeypatch):
     pytest.importorskip('atombatch', reason='run with the atombatch 0.2.3 test overlay')
     from triboworkflow.engines.mlip import torchsim_run
 
+    monkeypatch.setattr(torchsim_run.ase_run, 'cueq_versions', lambda: dict(CUEQ_VERSIONS))
     return torchsim_run
+
+
+def converted_model(heads=('Default',)):
+    return SimpleNamespace(model=mace_network(heads), dtype='torch.float64',
+                           _enable_cueq=True, _enable_oeq=False, device=object())
 
 
 def model(**kwargs):
@@ -74,7 +80,7 @@ def test_job_and_batch_files_keep_one_model_for_multiple_calculations(tmp_path, 
     batch = json.loads(batch_path.read_text())
     assert batch == {'model': {'factory': 'torch_sim.models.mace:MaceModel', 'args': [],
                                'kwargs': {'model': MODEL_PATH, 'dtype': 'float64',
-                                          'device': 'cuda', 'compute_forces': True,
+                                          'device': 'cuda', 'enable_cueq': True, 'compute_forces': True,
                                           'compute_stress': True}},
                      'model_path': MODEL_PATH, 'dispersion': None,
                      'max_active': 2, 'max_atoms': 24,
@@ -102,7 +108,12 @@ def test_d3_is_part_of_the_batch_and_the_energy_fingerprint(tmp_path):
     base = torchsim_engine.energy_model(SimpleNamespace(mlip=plain))
     with_d3 = torchsim_engine.energy_model(SimpleNamespace(mlip=corrected))
     dispersion = with_d3.pop('dispersion')
-    assert base == with_d3 == old_model
+    assert base == with_d3 == dict(old_model, cueq_method='uniform_1d',
+                                   kwargs={'default_dtype': 'float64', 'enable_cueq': True})
+    assert plain.kwargs == {'default_dtype': 'float64'}
+    explicit = model(version='0.3.17')
+    explicit.kwargs['enable_cueq'] = True
+    assert torchsim_engine.energy_model(SimpleNamespace(mlip=explicit)) == base
     with_d3['dispersion'] = dispersion
     assert dispersion['factory'] == 'torch_sim.models.dispersion:D3DispersionModel'
     assert dispersion['parameters'] == parameters
@@ -111,7 +122,7 @@ def test_d3_is_part_of_the_batch_and_the_energy_fingerprint(tmp_path):
     assert torchsim_job.batch_of(corrected, [])['dispersion'] == dispersion
     job = torchsim_job.job_of('scf', plain)
     structure = extxyz_text(slab())
-    assert fingerprint(torchsim_engine.fingerprint_data('pes_scf', job, structure, base)) == (
+    assert fingerprint(torchsim_engine.fingerprint_data('pes_scf', job, structure, base)) != (
         fingerprint(torchsim_engine.fingerprint_data('pes_scf', job, structure, old_model)))
     assert fingerprint(torchsim_engine.fingerprint_data('pes_scf', job, structure, base)) != (
         fingerprint(torchsim_engine.fingerprint_data('pes_scf', job, structure, with_d3)))
@@ -129,7 +140,7 @@ def test_torchsim_observes_and_validates_the_checkpoint_heads(
     if requested is not None:
         mlip.kwargs['head'] = requested
     batch = torchsim_job.batch_of(mlip, [])
-    fake = SimpleNamespace(model=SimpleNamespace(heads=heads), dtype='torch.float64')
+    fake = converted_model(heads)
     monkeypatch.setattr(runner, 'load_model', lambda call: fake)
     if chosen is None:
         with pytest.raises(ValueError, match='pbe, r2scan'):
@@ -147,7 +158,7 @@ def test_torchsim_sums_d3_with_the_mace_device_and_precision(
     path.write_bytes(b'D3 test tables')
     mlip = model(dispersion=MlipDispersion(str(path)))
     batch = torchsim_job.batch_of(mlip, [])
-    fake = SimpleNamespace(model=SimpleNamespace(heads=['pbe']), device=object(), dtype=object())
+    fake = converted_model(['pbe'])
     tables = {'rcov': object(), 'r4r2': object(), 'c6ab': object(), 'cn_ref': object()}
     d3 = object()
 
@@ -280,7 +291,35 @@ def test_model_load_failure_replaces_stale_results_and_reports_every_job(tmp_pat
     assert runner.main([str(batch)]) == 0
     for path in paths:
         status = ase_job.ase_status(path.parent)
-        assert (status.process, status.error) == ('crashed', 'ValueError: bad checkpoint')
+        assert status.process == 'crashed' and 'bad checkpoint' in status.error
+
+
+@pytest.mark.parametrize('cause, message', [('hybrid', 'OpenEquivariance'),
+                                            ('off', 'did not enable cuEquivariance'),
+                                            ('missing', 'cuEquivariance conversion failed'),
+                                            ('precision', 'float64')])
+def test_unverified_cueq_fails_the_whole_batch(tmp_path, runner, checkpoint, monkeypatch,
+                                               cause, message):
+    paths = [make_job(tmp_path / name, slab()) for name in ('one', 'two')]
+    batch = make_batch(tmp_path, paths)
+
+    def load(call):
+        assert call['kwargs']['enable_cueq'] is True
+        if cause == 'missing':
+            raise ImportError('missing ops')
+        loaded = converted_model()
+        loaded._enable_oeq = cause == 'hybrid'
+        loaded._enable_cueq = cause != 'off'
+        if cause == 'precision':
+            next(loaded.model.parameters()).dtype = 'torch.float32'
+        return loaded
+
+    monkeypatch.setattr(runner.ase_run, 'check_cuda', lambda: FAKE_DEVICE)
+    monkeypatch.setattr(runner, 'load_model', load)
+    assert runner.main([str(batch)]) == 0
+    for path in paths:
+        result = ase_job.read_result(path.parent)
+        assert not result['ok'] and message in result['error']
 
 
 @pytest.mark.parametrize('write_fails', [False, True])
@@ -294,7 +333,7 @@ def test_main_keeps_a_healthy_job_when_another_task_fails(tmp_path, runner, monk
 
     def load(call):
         load_calls.append(call)
-        return SimpleNamespace(dtype='torch.float64')
+        return converted_model()
 
     if write_fails:
         write_result = runner.ase_run.write_result
@@ -313,6 +352,8 @@ def test_main_keeps_a_healthy_job_when_another_task_fails(tmp_path, runner, monk
     assert len(load_calls) == 1
     assert ase_job.ase_status(valid.parent).process == 'ended'
     observed = ase_job.read_result(valid.parent)['observed']
+    assert observed['enable_cueq'] is True and observed['cueq_method'] == 'uniform_1d'
+    assert CUEQ_VERSIONS.items() <= observed['versions'].items()
     assert observed['model_sha256'] == hashlib.sha256(checkpoint.read_bytes()).hexdigest()
     assert observed['head'] == 'Default' and observed['heads'] == ['Default']
     assert {'nvalchemi-toolkit-ops', 'warp-lang'} <= observed['versions'].keys()
@@ -392,7 +433,8 @@ from atombatch import FunctionBackend, SequentialBackend
 runtime = runpy.run_path(sys.argv[2])
 main = runtime['main']
 runtime['ase_run'].check_cuda = lambda: {'torch': 'test', 'device': 'test'}
-main.__globals__['load_model'] = lambda call: SimpleNamespace(dtype='torch.float64')
+runtime['ase_run'].load_mace = lambda call, loader: (SimpleNamespace(dtype='torch.float64'),
+                                                     {'versions': {}})
 reference = SequentialBackend(EMT())
 checkpoint = Path(sys.argv[4])
 

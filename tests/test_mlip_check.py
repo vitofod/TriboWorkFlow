@@ -8,17 +8,22 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 from pymatgen.core import Lattice, Structure
 
 import pwo_helpers
+from hpc import mlip_benchmark
 from hpc import mlip_check as check
+from mlip_ase_helpers import CUEQ_VERSIONS, FAKE_DEVICE, mace_network
 from test_interface_check import tree
 from test_mlip_workflow import SYSTEM, matched_run, use_mlip  # noqa: F401
 from triboworkflow.core.structures import extxyz_text, read_structure
+from triboworkflow.engines.mlip import ase_run
 from triboworkflow.workflows.interface.pes import RelaxedPesStep, StaticPesStep
 
 MODEL_SHA256 = 'a' * 64
@@ -72,6 +77,7 @@ def test_prepare_uses_identical_inputs_and_one_variable_per_case(prepared_run, t
     batch = read(out / 'sp_batch' / 'batch.json')
     sequential = read(out / 'sp_sequence' / 'batch.json')
     assert ase['model_path'] == batch['model']['kwargs']['model']
+    assert ase['model']['kwargs']['enable_cueq'] is batch['model']['kwargs']['enable_cueq'] is True
     assert ase['model']['kwargs']['default_dtype'] == batch['model']['kwargs']['dtype'] == 'float64'
     assert batch['max_active'] is None and sequential['max_active'] == 1
     for launch, case in ((batch, 'sp_batch'), (sequential, 'sp_sequence')):
@@ -135,12 +141,13 @@ def observed_check(prepared_check):
             fallback = name == plan['fallback']['name']
             versions = dict(python='3.12.13', ase='3.26.0', torch='2.5.0')
             versions['mace-torch'] = plan['mlip']['version']
-            observed = {'versions': versions, 'device': 'cuda:0 synthetic',
+            versions.update(CUEQ_VERSIONS)
+            observed = {'versions': versions, 'device': 'cuda:0 synthetic', 'enable_cueq': True,
+                        'cueq_method': 'uniform_1d', 'dtype': 'torch.float64',
                         'model_path': plan['mlip']['path'], 'model_sha256': MODEL_SHA256,
                         'heads': ['pbe'], 'head': 'pbe'}
             if case != 'sp_ase':
                 versions.update({'torch-sim-atomistic': '0.7.0', 'atombatch': '0.2.3'})
-                observed['dtype'] = 'torch.float64'
             dump(folder / 'result.json', {
                 'ok': True, 'calculation': 'relax' if relaxation else 'scf', 'energy': 0.0,
                 'forces': np.zeros((len(structure), 3)).tolist(), 'stress': np.zeros((3, 3)).tolist(),
@@ -160,6 +167,108 @@ def observed_check(prepared_check):
 
 def first_result(out, plan, case):
     return out / case / plan['cases'][case][0] / 'result.json'
+
+
+def test_new_report_rejects_missing_kernel_evidence_but_can_read_old_checks(observed_check):
+    out, plan = observed_check
+    path = first_result(out, plan, 'sp_ase')
+    original = read(path)
+    for key in ('enable_cueq', 'cueq_method', 'cuequivariance-ops-torch-cu12'):
+        result = copy.deepcopy(original)
+        obs = result['observed']
+        del (obs if key in obs else obs['versions'])[key]
+        dump(path, result)
+        assert check.outcome(check.make_report(out).findings)[0] == 'FAIL'
+    del plan['cueq_method']
+    dump(out / 'mlip_check.json', plan)
+    assert check.outcome(check.make_report(out).findings)[0] == 'PASS'
+
+
+def test_benchmark_prepares_paired_inputs_and_validates_actual_results(
+        prepared_d3_run, tmp_path, monkeypatch, capsys):
+    """Run all six cases against synthetic calculators, including the timing loop."""
+    out = tmp_path / 'benchmark'
+    original = tree(prepared_d3_run)
+    assert check.main(['benchmark', str(prepared_d3_run), str(out), '--repeats', '3',
+                       '--batch-size', '32']) == 0
+    assert tree(prepared_d3_run) == original
+    plan = read(out / 'mlip_check.json')
+    assert set(plan['cases']) == {f'{b}_{m}' for b in ('ase', 'torchsim', 'large')
+                                  for m in ('e3nn', 'cueq')}
+    assert len(plan['cases']['large_cueq']) == 32
+    assert plan['cases']['ase_cueq'] == plan['cases']['torchsim_cueq']
+    assert 'dispersion' not in plan['mlip']
+    for backend in ('ase', 'torchsim', 'large'):
+        reference = plan['calls'][f'{backend}_e3nn']
+        current = plan['calls'][f'{backend}_cueq']
+        assert reference['kwargs']['enable_cueq'] is False
+        assert current == dict(reference, kwargs=dict(reference['kwargs'], enable_cueq=True))
+    subprocess.run(['bash', '-n', str(out / 'run.sh')], check=True)
+    checkpoint = tmp_path / 'mace.model'
+    checkpoint.write_bytes(b'fake checkpoint')
+    evaluated, synchronized = [], []
+
+    class TensorProduct:
+        pass
+
+    class Backend:
+        def __init__(self, loaded):
+            self.loaded = loaded
+
+        def evaluate(self, structures, properties):
+            assert properties == ('energy', 'forces', 'stress')
+            evaluated.append((self.loaded._enable_cueq, len(structures)))
+            return [dict(energy=0., forces=np.zeros((len(atoms), 3)), stress=np.zeros(6))
+                    for atoms in structures]
+
+    def load(call):
+        enabled = call['kwargs']['enable_cueq']
+        network = mace_network()
+        if not enabled:
+            network.interactions = [SimpleNamespace(conv_tp=TensorProduct())]
+        model = SimpleNamespace(_enable_cueq=enabled, _enable_oeq=False)
+        if call['factory'].endswith(':MACECalculator'):
+            model.models, model.available_heads = [network], ['default']
+        else:
+            model.model = network
+        return model
+
+    runner = dict(ase_run=ase_run, load_model=load, model_heads=lambda m: m.model.heads,
+                  BATCH_PACKAGES=('torch-sim-atomistic', 'atombatch'))
+    versions = {'mace-torch': '0.3.17', 'atombatch': '0.2.3', 'torch-sim-atomistic': '0.7.0'}
+    monkeypatch.setattr(mlip_benchmark.runpy, 'run_path', lambda path: runner)
+    monkeypatch.setattr(ase_run, 'check_cuda', lambda: FAKE_DEVICE)
+    monkeypatch.setattr(ase_run, 'cueq_versions', lambda: dict(CUEQ_VERSIONS))
+    monkeypatch.setattr(ase_run, 'version_of', versions.get)
+    monkeypatch.setattr(ase_run, 'load_calculator', load)
+    monkeypatch.setitem(sys.modules, 'torch', SimpleNamespace(
+        cuda=SimpleNamespace(synchronize=lambda: synchronized.append(1))))
+    monkeypatch.setitem(sys.modules, 'e3nn', SimpleNamespace(
+        o3=SimpleNamespace(TensorProduct=TensorProduct)))
+    monkeypatch.setitem(sys.modules, 'atombatch', SimpleNamespace(
+        SequentialBackend=Backend, TorchSimBackend=Backend))
+    for case, call in plan['calls'].items():
+        call['kwargs']['model_path' if case.startswith('ase_') else 'model'] = str(checkpoint)
+    dump(out / 'mlip_check.json', plan)
+    (out / 'gpu_usage.csv').write_text('time, 0, Test, 85, 2700, 64000\n')
+    for case in plan['cases']:
+        monkeypatch.chdir(out / case)
+        mlip_benchmark.run('executor', case)
+        (out / case / 'wall.txt').write_text('0 10 0\n')
+    assert len(evaluated) == 6 * (2 + 3) and len(synchronized) == 6 * (1 + 3)
+    assert evaluated.count((False, 32)) == evaluated.count((True, 32)) == 5
+    assert check.main(['report', str(out)]) == 0
+    assert capsys.readouterr().out.count('speedup x') == 3
+    path = first_result(out, plan, 'large_cueq')
+    baseline = read(path)
+    for field, value in [('energy', 1.01e-6), ('stress', None), ('input_sha256', 'wrong'),
+                         ('forces', [[0.] * 3]), ('batch_seconds', [0., 0., 0.])]:
+        dump(path, dict(baseline, **{field: value}))
+        assert check.main(['report', str(out)]) == 1
+    dump(path, dict(baseline, energy=1e-6))
+    assert check.main(['report', str(out)]) == 0
+    (out / 'large_e3nn' / 'wall.txt').unlink()
+    assert check.main(['report', str(out)]) == 2
 
 
 @pytest.fixture

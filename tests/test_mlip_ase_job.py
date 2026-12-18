@@ -64,7 +64,7 @@ def test_job_of_a_mace_model_passes_the_kwargs_as_written():
     assert job['model'] == {
         'factory': 'mace.calculators:MACECalculator', 'args': [],
         'kwargs': {'model_path': '/models/m.model', 'device': 'cuda', 'default_dtype': 'float64',
-                   'head': 'mp_pbe'}}
+                   'head': 'mp_pbe', 'enable_cueq': True}}
     assert job['package'] == 'mace-torch'
     assert kwargs == {'default_dtype': 'float64', 'head': 'mp_pbe'}
 
